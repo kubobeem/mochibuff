@@ -1,6 +1,14 @@
 # mochibuff
 
+[![test](https://github.com/kubobeem/mochibuff/actions/workflows/test.yml/badge.svg)](https://github.com/kubobeem/mochibuff/actions/workflows/test.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen.svg)](package.json)
+[![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
+[![release](https://img.shields.io/github/v/release/kubobeem/mochibuff)](https://github.com/kubobeem/mochibuff/releases)
+
 A tiny, dependency-free, Claude Code-style terminal coding agent that works with **any OpenAI-compatible API** — bring your own key, your own endpoint, your own model.
+
+![mochibuff mock run](docs/demo.svg)
 
 Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/CodebuffAI/freebuff) (Apache-2.0) and its multi-agent ideas; this is a clean-room reimplementation focused on the terminal UX, not a fork. No ads, no account, no hosted service — just a CLI.
 
