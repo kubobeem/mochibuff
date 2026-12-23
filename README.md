@@ -78,6 +78,7 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
 - **Persistent memory + skills**: MEMORY.md, daily notes, SKILL.md
   procedures the agent saves and reuses.
 - **pi coexistence** (see below).
+- **Strange features** (see below). They work. Do not ask why.
 - **Usage & cost**: `/cost` reports tokens; add a `prices` table
   (`{ "model": [inputPer1M, outputPer1M] }`) to config for a $ estimate.
 
@@ -178,6 +179,42 @@ index is injected into the prompt; bodies load on demand via
 something non-obvious, or you do: `/learn <name>` turns the last
 exchange into a skill. `mochibuff skills` lists/searches them.
 
+## Strange features
+
+Things that live in the workspace alongside the memory and skills.
+All of them work; none of them are load-bearing. Probably.
+
+```text
+mochibuff omikuji            today's fortune, seeded by date + git HEAD
+                             (干支・六曜・lucky file/command included)
+mochibuff haiku [text]       5-7-5 from text (default: recent commit messages)
+mochibuff pet                the thing living in your terminal. It grows
+                             with use, evolves, and gets lonely if ignored
+mochibuff grave              deleted files rest here with epitaphs;
+  grave bury <file>          the delete_file tool buries instead of unlinking
+  grave resurrect <id>       bring one back
+mochibuff capsule seal <YYYY-MM-DD> "<text>"   sealed until the date
+  capsule list | open <id>   (AES-256-GCM; set MOCHIBUFF_CAPSULE_PASSPHRASE
+                             to derive the key from a passphrase instead of
+                             the workspace key file — then it is mathematics,
+                             not just a promise)
+mochibuff pomo 25 [label]    focus timer + BGM suggestion; the daemon
+                             notices when it finishes and tells you
+mochibuff dream              re-read past sessions, write a dream diary
+                             (the daemon does this daily while idle;
+                             dreamMs in config, 0 = never)
+mochibuff nag                unsolicited refactor proposals in
+                             suggestions/ — proposals only, never applied
+                             (daemon: opt-in via nagMs)
+mochibuff letter send <inbox-dir> "<text>"    write to another agent;
+                             a copy is kept in letters/sent/
+```
+
+`SOUL.md` (workspace or project root) is loaded into the system prompt,
+and the tone hint drifts with how much — and how late — you use
+mochibuff. The pet knows. Slash versions: `/omikuji` `/calendar`
+`/haiku` `/pet` `/pomo` `/dream` `/nag`.
+
 ## pi coexistence
 
 mochibuff and [pi](https://github.com/earendil-works/pi-mono) can share a
@@ -215,6 +252,8 @@ other instead of starting over. Also π.
 | `/sessions` | list saved sessions |
 | `/todos` | show the todo list |
 | `/pi ...` | pi coexistence: status / sessions / import / export / delegate |
+| `/omikuji` `/calendar` `/haiku` | fortune / calendar / 5-7-5 |
+| `/pet` `/pomo` `/dream` `/nag` | see Strange features |
 | `/memory` `/remember <text>` | persistent memory |
 | `/skills` `/learn <name>` | saved procedures; save last exchange as one |
 | `/diff` | `git diff` of the workspace |
@@ -225,8 +264,10 @@ other instead of starting over. Also π.
 
 `read_file` (line offset/limit), `write_file`, `edit_file` (exact replace,
 ambiguity-checked), `list_files`, `glob`, `grep`, `bash`, `todo_write`,
-`todo_read`, `web_fetch`, `task` (sub-agents), plus any MCP tools.
-Mutating tools (`write_file`, `edit_file`, `bash`, MCP) show a diff / command
+`todo_read`, `web_fetch`, `delete_file` (buries in the graveyard, see
+Strange features), `memory_search`, `memory_write`, `skill_read`,
+`skill_save`, `task` (sub-agents), plus any MCP tools.
+Mutating tools (`write_file`, `edit_file`, `bash`, `delete_file`, MCP) show a diff / command
 and ask `Allow? [y/N/always]` first, unless `--yes`. Paths are jailed to the
 workspace.
 
@@ -247,6 +288,8 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "prices": { "gpt-4o-mini": [0.15, 0.6] },
   "gateway": { "host": "127.0.0.1", "port": 18790, "token": "", "autoApprove": false },
   "heartbeatMs": 1800000,
+  "dreamMs": 86400000,
+  "nagMs": 0,
   "notifyWebhook": "",
   "mcpServers": {
     "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
@@ -279,6 +322,8 @@ src/cron.js        schedule parsing (cron expr + "daily 07:00" phrases)
 src/memory.js      MEMORY.md, daily notes, heartbeat checklist, extraction
 src/skills.js      SKILL.md loading, index, save (self-improvement)
 src/queue.js       persistent task queue with retry/backoff
+src/weird.js       strange features (omikuji, pet, graveyard, capsules,
+                   pomodoro, soul/mood, dreaming, nagging, letters)
 examples/          systemd unit, Termux:Boot script, HEARTBEAT.md sample
 src/diff.js        unified diff (LCS, hunks)
 src/ui.js          opencode-style ANSI UI
@@ -287,9 +332,10 @@ src/ui.js          opencode-style ANSI UI
 ## Tests
 
 ```bash
-npm test   # node --test, 37 tests: mock E2E, tools, diff, context,
+npm test   # node --test, 48 tests: mock E2E, tools, diff, context,
            # sessions, config, agents/commands, sub-agents, MCP, streaming, pi,
-           # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox
+           # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox,
+           # strange features
 ```
 
 ## License
