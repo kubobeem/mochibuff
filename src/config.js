@@ -27,6 +27,14 @@ export const DEFAULTS = {
   cacheTtlMs: 24 * 3600e3, // response cache TTL (0 disables)
   models: {},             // routing: { cheap: '...', strong: '...' } same provider
   routing: true,          // pick cheap/strong by task difficulty, fallback on error
+  channels: {},           // telegram/discord/slack/line adapters (see channels.js)
+  profiles: {},           // named agent profiles (see profiles.js)
+  routes: [],             // [{channel, sender?, profile}] sender routing
+  defaultProfile: 'default',
+  browser: {},            // { cdpUrl } Chrome DevTools Protocol endpoint
+  search: {},             // { braveApiKey } else DuckDuckGo HTML
+  sandbox: {},            // { mode: local|docker|podman|ssh, image, host, ... }
+  embeddings: {},         // { baseUrl, apiKey, model } else local hash embedding
 };
 
 export function configDir(env = process.env) {
@@ -51,6 +59,10 @@ export async function loadConfig({ root = process.cwd(), env = process.env } = {
   cfg.prices = { ...(user?.prices || {}), ...(project?.prices || {}) };
   cfg.models = { ...(user?.models || {}), ...(project?.models || {}) };
   cfg.gateway = { ...DEFAULTS.gateway, ...(user?.gateway || {}), ...(project?.gateway || {}) };
+  for (const key of ['channels', 'profiles', 'browser', 'search', 'sandbox', 'embeddings']) {
+    cfg[key] = { ...(user?.[key] || {}), ...(project?.[key] || {}) };
+  }
+  cfg.routes = project?.routes || user?.routes || [];
   if (env.MOCHIBUFF_BASE_URL) cfg.baseUrl = env.MOCHIBUFF_BASE_URL;
   if (env.MOCHIBUFF_MODEL) cfg.model = env.MOCHIBUFF_MODEL;
   cfg.apiKey = env.MOCHIBUFF_API_KEY || env.OPENAI_API_KEY || cfg.apiKey || '';
