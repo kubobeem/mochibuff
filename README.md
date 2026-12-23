@@ -77,8 +77,7 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
   webhook/HTTP API and a dashboard (see below).
 - **Persistent memory + skills**: MEMORY.md, daily notes, SKILL.md
   procedures the agent saves and reuses.
-- **pi coexistence** (see below).
-- **Strange features** (see below). They work. Do not ask why.
+- **pi session interop**: import/export/delegate with the pi coding agent (see below).
 - **Performance features** (see below): repo map, BM25 search,
   self-verification, routing, caches, parallel tools, eval.
 - **Usage & cost**: `/cost` reports tokens; add a `prices` table
@@ -217,50 +216,14 @@ Ways to make the same model smarter, faster and cheaper:
 - **Cost/speed**: `/cost` shows per-model requests/tokens, API time,
   output tok/s, cache hits and $ estimate.
 
-## Strange features
-
-Things that live in the workspace alongside the memory and skills.
-All of them work; none of them are load-bearing. Probably.
-
-```text
-mochibuff omikuji            today's fortune, seeded by date + git HEAD
-                             (干支・六曜・lucky file/command included)
-mochibuff haiku [text]       5-7-5 from text (default: recent commit messages)
-mochibuff pet                the thing living in your terminal. It grows
-                             with use, evolves, and gets lonely if ignored
-mochibuff grave              deleted files rest here with epitaphs;
-  grave bury <file>          the delete_file tool buries instead of unlinking
-  grave resurrect <id>       bring one back
-mochibuff capsule seal <YYYY-MM-DD> "<text>"   sealed until the date
-  capsule list | open <id>   (AES-256-GCM; set MOCHIBUFF_CAPSULE_PASSPHRASE
-                             to derive the key from a passphrase instead of
-                             the workspace key file — then it is mathematics,
-                             not just a promise)
-mochibuff pomo 25 [label]    focus timer + BGM suggestion; the daemon
-                             notices when it finishes and tells you
-mochibuff dream              re-read past sessions, write a dream diary
-                             (the daemon does this daily while idle;
-                             dreamMs in config, 0 = never)
-mochibuff nag                unsolicited refactor proposals in
-                             suggestions/ — proposals only, never applied
-                             (daemon: opt-in via nagMs)
-mochibuff letter send <inbox-dir> "<text>"    write to another agent;
-                             a copy is kept in letters/sent/
-```
-
-`SOUL.md` (workspace or project root) is loaded into the system prompt,
-and the tone hint drifts with how much — and how late — you use
-mochibuff. The pet knows. Slash versions: `/omikuji` `/calendar`
-`/haiku` `/pet` `/pomo` `/dream` `/nag`.
-
-## pi coexistence
+## pi session interop
 
 mochibuff and [pi](https://github.com/earendil-works/pi-mono) can share a
 project. They already agree on `AGENTS.md`. Beyond that, mochibuff speaks
 pi's session format (`~/.pi/agent/sessions/--<cwd>--/*.jsonl`, JSONL v3 tree):
 
 ```text
-/pi              status: agent dir, binary, shared files, session count (and π)
+/pi              status: agent dir, binary, shared files, session count
 /pi sessions     list pi sessions recorded for this directory
 /pi import [id]  continue a pi conversation inside mochibuff
 /pi export       write this session as a pi session file (pi --session <file>)
@@ -271,8 +234,8 @@ mochibuff --from-pi "keep going"   start from the latest pi session here
 Imports follow pi's active branch (the `id`/`parentId` tree), convert tool
 calls/results, and are read-only — mochibuff never edits pi's files except
 the new file an explicit `/pi export` creates. `PI_CODING_AGENT_DIR` is
-honoured. Why? Because two agents in one repo should hand work to each
-other instead of starting over. Also π.
+honoured, so two agents in one repo can hand work to each other instead of
+starting over.
 
 ## Slash commands
 
@@ -289,9 +252,7 @@ other instead of starting over. Also π.
 | `/mcp` | list MCP servers and tools |
 | `/sessions` | list saved sessions |
 | `/todos` | show the todo list |
-| `/pi ...` | pi coexistence: status / sessions / import / export / delegate |
-| `/omikuji` `/calendar` `/haiku` | fortune / calendar / 5-7-5 |
-| `/pet` `/pomo` `/dream` `/nag` | see Strange features |
+| `/pi ...` | pi session interop: status / sessions / import / export / delegate |
 | `/map` `/search <q>` `/plan <task>` | repo map / BM25 search / plan mode |
 | `/memory` `/remember <text>` | persistent memory |
 | `/skills` `/learn <name>` | saved procedures; save last exchange as one |
@@ -303,8 +264,8 @@ other instead of starting over. Also π.
 
 `read_file` (line offset/limit), `write_file`, `edit_file` (exact replace,
 ambiguity-checked), `list_files`, `glob`, `grep`, `bash`, `todo_write`,
-`todo_read`, `web_fetch`, `search_code` (BM25), `delete_file` (buries in the graveyard, see
-Strange features), `memory_search`, `memory_write`, `skill_read`,
+`todo_read`, `web_fetch`, `search_code` (BM25), `delete_file` (recoverable delete),
+`memory_search`, `memory_write`, `skill_read`,
 `skill_save`, `task` (sub-agents), plus any MCP tools.
 Mutating tools (`write_file`, `edit_file`, `bash`, `delete_file`, MCP) show a diff / command
 and ask `Allow? [y/N/always]` first, unless `--yes`. Paths are jailed to the
@@ -327,8 +288,6 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "prices": { "gpt-4o-mini": [0.15, 0.6] },
   "gateway": { "host": "127.0.0.1", "port": 18790, "token": "", "autoApprove": false },
   "heartbeatMs": 1800000,
-  "dreamMs": 86400000,
-  "nagMs": 0,
   "repoMap": true,
   "autoContext": true,
   "verify": "syntax",
@@ -361,15 +320,13 @@ src/config.js      config layering + project instructions
 src/session.js     session save / resume
 src/context.js     token estimate, trim, compaction
 src/commands.js    custom slash commands
-src/pi.js          pi coexistence (session import/export/delegate)
+src/pi.js          pi session import/export/delegate
 src/daemon.js      gateway daemon: HTTP API, heartbeat, cron, inbox, queue
 src/cron.js        schedule parsing (cron expr + "daily 07:00" phrases)
 src/memory.js      MEMORY.md, daily notes, heartbeat checklist, extraction
 src/skills.js      SKILL.md loading, index, save (self-improvement)
 src/queue.js       persistent task queue with retry/backoff
 src/perf.js        repo map, BM25 search, verify, caches, routing, eval
-src/weird.js       strange features (omikuji, pet, graveyard, capsules,
-                   pomodoro, soul/mood, dreaming, nagging, letters)
 examples/          systemd unit, Termux:Boot script, HEARTBEAT.md sample
 src/diff.js        unified diff (LCS, hunks)
 src/ui.js          opencode-style ANSI UI
@@ -381,7 +338,7 @@ src/ui.js          opencode-style ANSI UI
 npm test   # node --test, 58 tests: mock E2E, tools, diff, context,
            # sessions, config, agents/commands, sub-agents, MCP, streaming, pi,
            # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox,
-           # strange + performance features
+           # performance features
 ```
 
 ## License
