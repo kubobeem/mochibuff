@@ -34,3 +34,29 @@ test('permission denial blocks write', async () => {
   assert.equal(answer, 'denied, ok');
   await assert.rejects(fs.stat(path.join(dir, 'x.txt')));
 });
+
+test('safePath rejects symlink escape, allows symlinked root', async () => {
+  const { safePath } = await import('../src/safepath.js');
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mochibuff-'));
+  const root = path.join(base, 'ws');
+  const outside = path.join(base, 'outside');
+  await fs.mkdir(root); await fs.mkdir(outside);
+  await fs.writeFile(path.join(outside, 'secret.txt'), 'secret');
+  await fs.symlink(outside, path.join(root, 'link'));
+  await fs.symlink(path.join(outside, 'secret.txt'), path.join(root, 'file-link'));
+  // symlink dir / file pointing outside: rejected, incl. new files under it
+  assert.throws(() => safePath(root, 'link/secret.txt'), /escapes/);
+  assert.throws(() => safePath(root, 'link/new.txt'), /escapes/);
+  assert.throws(() => safePath(root, 'file-link'), /escapes/);
+  assert.match(await runTool('read_file', { path: 'link/secret.txt' }, root), /ERROR/);
+  assert.match(await runTool('write_file', { path: 'link/evil.txt', content: 'x' }, root), /ERROR/);
+  // plain .. escape still rejected; normal and not-yet-existing paths fine
+  assert.throws(() => safePath(root, '../outside/secret.txt'), /escapes/);
+  assert.equal(safePath(root, 'a/b.txt'), path.join(await fs.realpath(root), 'a', 'b.txt'));
+  // root itself reached through a symlink / with trailing slash works
+  const rootLink = path.join(base, 'ws-link');
+  await fs.symlink(root, rootLink);
+  await fs.writeFile(path.join(root, 'ok.txt'), 'ok');
+  assert.equal(await runTool('read_file', { path: 'ok.txt' }, rootLink + '/'), '1\tok');
+  assert.throws(() => safePath(rootLink, 'link/secret.txt'), /escapes/);
+});
