@@ -1,0 +1,8 @@
+mochibuff
+Copyright 2026 kubobeem
+
+This product is an independent, clean-room implementation inspired by
+Codebuff / Freebuff (https://github.com/CodebuffAI/freebuff), which is
+licensed under the Apache License, Version 2.0. No Codebuff/Freebuff
+source code is included in this repository. "Claude Code" is a product
+of Anthropic; this project is not affiliated with Anthropic or CodebuffAI.
