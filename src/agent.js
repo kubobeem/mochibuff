@@ -2,9 +2,10 @@
 // sub-agent delegation, MCP tools, usage tracking and auto-compaction.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { toolSchemas, runTool, MUTATING, diffPreview, safePath } from './tools.js';
+import { toolSchemas, runTool, MUTATING, READ_ONLY, diffPreview, safePath } from './tools.js';
+import { syntaxCheck, runVerify, ToolCache } from './perf.js';
 import { BUILTIN_AGENTS } from './agents.js';
-import { messagesTokens, trimMessages, compactHistory } from './context.js';
+import { messagesTokens, trimMessages, compactHistory, pruneToolResults } from './context.js';
 
 export const SYSTEM = `You are mochibuff, a terminal coding agent in the style of Claude Code.
 Work in small steps: inspect before editing, edit minimally, run tests after changes.
@@ -95,17 +96,45 @@ export class OpenAIClient {
 }
 
 export class Usage {
-  constructor() { this.prompt = 0; this.completion = 0; this.requests = 0; }
-  add(usage) {
+  constructor() {
+    this.prompt = 0; this.completion = 0; this.requests = 0;
+    this.ms = 0; this.byModel = {}; this.cacheHits = 0;
+  }
+  add(usage, { model = 'unknown', ms = 0 } = {}) {
+    this.ms += ms;
     if (!usage) return;
     this.prompt += usage.prompt_tokens || 0;
     this.completion += usage.completion_tokens || 0;
     this.requests++;
+    const m = this.byModel[model] ||= { prompt: 0, completion: 0, requests: 0, ms: 0 };
+    m.prompt += usage.prompt_tokens || 0;
+    m.completion += usage.completion_tokens || 0;
+    m.requests++; m.ms += ms;
   }
   cost(prices, model) {
+    // Per-model when we have the breakdown, else the flat total.
+    let total = 0, priced = false;
+    for (const [name, m] of Object.entries(this.byModel)) {
+      const price = prices?.[name];
+      if (price) { total += (m.prompt * price[0] + m.completion * price[1]) / 1e6; priced = true; }
+    }
+    if (priced) return total;
     const price = prices?.[model];
-    if (!price) return null;
-    return (this.prompt * price[0] + this.completion * price[1]) / 1e6;
+    return price ? (this.prompt * price[0] + this.completion * price[1]) / 1e6 : null;
+  }
+  summary(prices, model) {
+    const secs = (this.ms / 1000).toFixed(1);
+    const tps = this.ms > 0 && this.completion
+      ? ` · ${(this.completion / (this.ms / 1000)).toFixed(0)} tok/s out` : '';
+    const cost = this.cost(prices, model);
+    const perModel = Object.entries(this.byModel)
+      .map(([n, m]) => `${n}: ${m.requests} req, ${m.prompt}+${m.completion} tok, ${(m.ms / 1000).toFixed(1)}s`)
+      .join('\n');
+    return `requests ${this.requests} · prompt ${this.prompt} tok · completion ${this.completion} tok` +
+      ` · ${secs}s in API${tps}` +
+      (cost != null ? ` · ~$${cost.toFixed(4)}` : ' · (set prices in config for $ estimate)') +
+      (this.cacheHits ? ` · cache hits ${this.cacheHits}` : '') +
+      (perModel ? `\n${perModel}` : '');
   }
 }
 
@@ -114,6 +143,8 @@ export async function runAgent({
   log = () => {}, maxSteps = 25, instructions = '', agents = BUILTIN_AGENTS,
   mcp = null, usage = new Usage(), contextTokens = 100000, depth = 0,
   allowedTools = null, system = SYSTEM,
+  verify = 'syntax', // 'off' | 'syntax' | 'test' — self-check after edits
+  toolCache = new ToolCache(),
 }) {
   const allSchemas = [...toolSchemas, ...(mcp ? mcp.toolSchemas() : [])];
   const schemas = allowedTools
@@ -128,7 +159,7 @@ export async function runAgent({
     const sub = await runAgent({
       client, root, prompt: subPrompt, confirm, maxSteps: 15, instructions,
       agents, mcp, usage, contextTokens, depth: depth + 1,
-      allowedTools: def.tools, system: def.system,
+      allowedTools: def.tools, system: def.system, verify, toolCache,
       log: e => log({ ...e, subagent: def.name }),
     });
     return sub.answer || '(sub-agent returned no answer)';
@@ -144,12 +175,14 @@ export async function runAgent({
         messages = trimMessages(messages, contextTokens);
       }
     }
+    messages = pruneToolResults(messages).messages;
     let streamed = false;
+    const started = Date.now();
     const data = await client.chat(messages, {
       tools: schemas,
       onDelta: text => { streamed = true; log({ type: 'delta', text }); },
     });
-    usage.add(data.usage);
+    usage.add(data.usage, { model: client.model || 'unknown', ms: Date.now() - started });
     const msg = data.choices?.[0]?.message;
     if (!msg) throw new Error('empty API response');
     messages.push(msg);
@@ -159,7 +192,7 @@ export async function runAgent({
       return { messages, answer: msg.content || '', usage };
     }
     if (streamed) log({ type: 'delta-end' });
-    for (const call of msg.tool_calls) {
+    const execute = async call => {
       const name = call.function.name;
       let args = {};
       try { args = JSON.parse(call.function.arguments || '{}'); } catch { /* keep {} */ }
@@ -174,15 +207,50 @@ export async function runAgent({
           log({ type: 'diff', text: diffPreview(old, neu, args.path) });
         }
         if (!(await confirm(name, args))) {
-          messages.push({ role: 'tool', tool_call_id: call.id, content: 'User denied this tool call.' });
           log({ type: 'result', text: 'denied by user' });
-          continue;
+          return { role: 'tool', tool_call_id: call.id, content: 'User denied this tool call.' };
         }
       }
-      const result = await runTool(name, args, root, { log, mcp, runSubagent });
-      log({ type: 'result', text: String(result) });
-      messages.push({ role: 'tool', tool_call_id: call.id, content: String(result) });
-    }
+      const cacheable = READ_ONLY.has(name);
+      let result = cacheable ? toolCache.get(name, args) : null;
+      if (result != null) {
+        usage.cacheHits++;
+        log({ type: 'result', text: '(cached) ' + String(result).slice(0, 200) });
+      } else {
+        result = await runTool(name, args, root, { log, mcp, runSubagent });
+        if (cacheable) toolCache.set(name, args, result);
+        log({ type: 'result', text: String(result) });
+      }
+      if (MUTATING.has(name)) toolCache.invalidate();
+      // Self-verification: syntax-check edited files immediately and
+      // hand failures back so the model fixes them in the next step.
+      if (verify !== 'off' && (name === 'write_file' || name === 'edit_file') &&
+          !String(result).startsWith('ERROR')) {
+        const check = await syntaxCheck(root, args.path).catch(() => null);
+        if (check && !check.ok) {
+          result += `\n\nSELF-CHECK FAILED (${check.command}):\n${check.output}\nFix this before continuing.`;
+          log({ type: 'result', text: 'self-check failed: ' + check.output.slice(0, 300) });
+        } else if (check?.ok && verify === 'test') {
+          const v = await runVerify(root).catch(() => null);
+          if (v && v.results.length) {
+            result += `\n\nVERIFY ${v.ok ? 'OK' : 'FAILED'}: ` +
+              v.results.map(r => `${r.name} ${r.ok ? '✔' : '✘'} (${r.ms}ms)`).join(', ') +
+              (v.ok ? '' : `\n${v.results.filter(r => !r.ok).map(r => r.output).join('\n').slice(0, 3000)}\nFix this before continuing.`);
+            log({ type: 'result', text: `verify ${v.ok ? 'ok' : 'FAILED'}` });
+          }
+        }
+      }
+      return { role: 'tool', tool_call_id: call.id, content: String(result) };
+    };
+    // Read-only calls and sub-agent delegations run in parallel;
+    // mutating calls run one at a time, in order, after them.
+    const parallel = msg.tool_calls.filter(c =>
+      READ_ONLY.has(c.function.name) || c.function.name === 'task');
+    const sequential = msg.tool_calls.filter(c => !parallel.includes(c));
+    const results = new Map();
+    await Promise.all(parallel.map(async call => results.set(call.id, await execute(call))));
+    for (const call of sequential) results.set(call.id, await execute(call));
+    for (const call of msg.tool_calls) messages.push(results.get(call.id));
   }
   throw new Error('max steps reached');
 }
