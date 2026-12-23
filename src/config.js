@@ -19,6 +19,8 @@ export const DEFAULTS = {
   gateway: { host: '127.0.0.1', port: 18790, token: '', autoApprove: false },
   heartbeatMs: 30 * 60e3, // 0 disables the heartbeat
   notifyWebhook: '',      // POST {text} here when a heartbeat needs attention
+  dreamMs: 24 * 3600e3,   // daemon re-reads old sessions and writes a dream diary (0 = never)
+  nagMs: 0,               // unsolicited refactor proposals interval (0 = only on demand)
 };
 
 export function configDir(env = process.env) {
