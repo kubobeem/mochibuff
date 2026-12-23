@@ -13,6 +13,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { workspaceDir, ensureWorkspace } from './memory.js';
 import { listSessions, loadSession } from './session.js';
+import { safePath } from './safepath.js';
 
 async function readJson(file, fallback = null) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return fallback; }
@@ -189,8 +190,7 @@ export const graveyardDir = (env = process.env) => path.join(workspaceDir(env), 
 const graveIndex = env => path.join(graveyardDir(env), 'index.json');
 
 export async function buryFile(root, rel, env = process.env, now = new Date()) {
-  const src = path.resolve(root, rel);
-  if (src !== root && !src.startsWith(root + path.sep)) throw new Error('path escapes workspace: ' + rel);
+  const src = safePath(root, rel);
   const stat = await fs.stat(src);
   if (!stat.isFile()) throw new Error('not a file: ' + rel);
   await ensureWorkspace(env);
