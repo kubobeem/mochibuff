@@ -189,7 +189,7 @@ test('plugins: load, schemas, run; skill scan catches malicious patterns', async
         parameters: { type: 'object', properties: { text: { type: 'string' } } },
         run: async args => 'echo: ' + args.text }],
       commands: { hello: async arg => 'hello ' + arg } };`);
-  await fs.writeFile(path.join(pdir, 'broken.js'), 'export default {');
+  await fs.writeFile(path.join(pdir, 'broken.js'), "throw new Error('boom');");
   const { plugins, errors } = await loadPlugins(dir, env);
   assert.equal(plugins.length, 1);
   assert.equal(errors.length, 1);
