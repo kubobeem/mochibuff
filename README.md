@@ -9,7 +9,7 @@ Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/Codebuf
 - **BYOK / any endpoint**: OpenAI, OpenRouter, DeepSeek, local llama.cpp / Ollama OpenAI-compat servers, or any provider that speaks `/v1/chat/completions` with tool calling.
 - **Claude Code-like operation**: REPL with slash commands, streaming replies, tool-call display (`⏺ read_file(...)`), unified-diff preview before edits, permission prompts for anything that mutates your workspace, todo lists, sub-agents, MCP, session resume.
 - **Zero dependencies**: plain Node.js ≥ 18. `npm install` installs nothing. Runs in Termux on Android.
-- **Small enough to read**: ~1,200 lines of source, no build step.
+- **Small enough to read**: ~2,600 lines of source, no build step.
 
 ## Quick start
 
@@ -73,9 +73,110 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
   `~/.config/mochibuff/commands/*.md` (user); `$ARGUMENTS` is substituted.
 - **Todos**: the agent maintains `.mochibuff/todos.json` via
   `todo_write` / `todo_read`; `/todos` shows it.
+- **Resident gateway daemon** with heartbeat, cron, queue, inbox,
+  webhook/HTTP API and a dashboard (see below).
+- **Persistent memory + skills**: MEMORY.md, daily notes, SKILL.md
+  procedures the agent saves and reuses.
 - **pi coexistence** (see below).
 - **Usage & cost**: `/cost` reports tokens; add a `prices` table
   (`{ "model": [inputPer1M, outputPer1M] }`) to config for a $ estimate.
+
+## Resident mode: leave it running
+
+mochibuff can also live on a machine (or in Termux) as a small
+always-on agent, OpenClaw/Hermes style. One daemon — the **gateway** —
+stays awake, wakes on a heartbeat, runs scheduled jobs, and works
+through a task queue while you are not looking.
+
+```bash
+mochibuff daemon start            # detached; pidfile + log in MOCHIBUFF_HOME
+mochibuff daemon status           # pid + queue/cron/heartbeat status (JSON)
+mochibuff daemon stop
+mochibuff daemon run              # foreground (systemd / Termux:Boot)
+```
+
+Autostart samples: `examples/systemd/mochibuff.service` (user unit,
+`Restart=on-failure`, linger-friendly) and
+`examples/termux/boot-mochibuff.sh` (Termux:Boot + wake-lock). If the
+daemon dies, your queue/cron/memory are plain files — restart it and it
+picks up where it left off.
+
+### Gateway HTTP API
+
+Binds `127.0.0.1:18790` by default. Set `gateway.token` in config (or
+`MOCHIBUFF_GATEWAY_TOKEN`) to require `Authorization: Bearer <token>`
+on POSTs before exposing it anywhere.
+
+```text
+GET  /            dashboard: status, queue, recent tasks (static HTML)
+GET  /status      same, as JSON (also written to status.json)
+POST /message     {"text": "..."}   enqueue a task for the agent
+POST /webhook     any JSON          generic webhook -> task prompt
+POST /tasks       {"prompt": "..."} enqueue
+POST /heartbeat   run the heartbeat checklist now
+```
+
+### Heartbeat
+
+Every `heartbeatMs` (default 30 min, `0` disables) the daemon runs the
+checklist in `~/.config/mochibuff/workspace/HEARTBEAT.md` through the
+agent. If the answer is `HEARTBEAT_OK` it stays quiet; anything else
+is logged, appended to the daily note, and POSTed as `{"text": ...}`
+to `notifyWebhook` if configured. `mochibuff heartbeat` runs it once.
+
+### Cron
+
+```bash
+mochibuff cron add "daily 07:00" "check the build and summarize failures"
+mochibuff cron add "every 30m" "look for new TODOs"
+mochibuff cron add "mon 09:00" "weekly summary"
+mochibuff cron add "*/15 9-17 * * 1-5" "office-hours check"
+mochibuff cron list
+mochibuff cron remove <id>
+```
+
+Due jobs are enqueued for the queue worker; `nextRun`/`runs` persist in
+`cron.json`.
+
+### Queue + inbox
+
+Everything funnels into one persistent queue (`queue.json`): cron,
+heartbeat follow-ups, webhooks, `mochibuff queue add "..."`, and files
+dropped into `~/.config/mochibuff/workspace/inbox/*.md` (moved to
+`inbox/done/` after pickup). Tasks run one at a time; failures retry
+with exponential backoff (3 attempts) and then park as `failed` —
+visible in `mochibuff queue` and the dashboard, never silently dropped.
+
+Mutating tools in daemon tasks are denied unless you opt in with
+`daemon start --yes` or `"gateway": { "autoApprove": true }` in config.
+That is the difference between "agent that watches" and "agent that
+edits your repo at 3am"; choose deliberately.
+
+### Persistent memory
+
+Hermes-style, plain markdown in `~/.config/mochibuff/workspace/`:
+
+```text
+MEMORY.md            long-term facts, loaded every run
+memory/YYYY-MM-DD.md daily notes (today + yesterday loaded)
+HEARTBEAT.md         heartbeat checklist
+skills/              saved procedures (below)
+inbox/               drop tasks here
+```
+
+The agent reads/writes it with `memory_search` / `memory_write` tools;
+`/remember <text>` and `mochibuff memory add|search` do it by hand.
+Explicit "remember ..." and stable preference statements are extracted
+from conversations automatically (conservatively, deduped).
+
+### Skills (self-improvement)
+
+Reusable procedures as `skills/<name>/SKILL.md` (workspace or project
+`.mochibuff/skills/`), frontmatter `name` + `description`. Only the
+index is injected into the prompt; bodies load on demand via
+`skill_read`. The agent saves new ones with `skill_save` after solving
+something non-obvious, or you do: `/learn <name>` turns the last
+exchange into a skill. `mochibuff skills` lists/searches them.
 
 ## pi coexistence
 
@@ -114,6 +215,8 @@ other instead of starting over. Also π.
 | `/sessions` | list saved sessions |
 | `/todos` | show the todo list |
 | `/pi ...` | pi coexistence: status / sessions / import / export / delegate |
+| `/memory` `/remember <text>` | persistent memory |
+| `/skills` `/learn <name>` | saved procedures; save last exchange as one |
 | `/diff` | `git diff` of the workspace |
 | `/init` | write a `MOCHIBUFF.md` project guide |
 | `/exit` | quit |
@@ -142,6 +245,9 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "contextTokens": 100000,
   "stream": true,
   "prices": { "gpt-4o-mini": [0.15, 0.6] },
+  "gateway": { "host": "127.0.0.1", "port": 18790, "token": "", "autoApprove": false },
+  "heartbeatMs": 1800000,
+  "notifyWebhook": "",
   "mcpServers": {
     "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
   }
@@ -168,6 +274,12 @@ src/session.js     session save / resume
 src/context.js     token estimate, trim, compaction
 src/commands.js    custom slash commands
 src/pi.js          pi coexistence (session import/export/delegate)
+src/daemon.js      gateway daemon: HTTP API, heartbeat, cron, inbox, queue
+src/cron.js        schedule parsing (cron expr + "daily 07:00" phrases)
+src/memory.js      MEMORY.md, daily notes, heartbeat checklist, extraction
+src/skills.js      SKILL.md loading, index, save (self-improvement)
+src/queue.js       persistent task queue with retry/backoff
+examples/          systemd unit, Termux:Boot script, HEARTBEAT.md sample
 src/diff.js        unified diff (LCS, hunks)
 src/ui.js          opencode-style ANSI UI
 ```
@@ -175,8 +287,9 @@ src/ui.js          opencode-style ANSI UI
 ## Tests
 
 ```bash
-npm test   # node --test, 25 tests: mock E2E, tools, diff, context,
-           # sessions, config, agents/commands, sub-agents, MCP, streaming, pi
+npm test   # node --test, 37 tests: mock E2E, tools, diff, context,
+           # sessions, config, agents/commands, sub-agents, MCP, streaming, pi,
+           # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox
 ```
 
 ## License
