@@ -11,6 +11,11 @@ import { loadCustomCommands, expandCommand } from '../src/commands.js';
 import { McpHub } from '../src/mcp.js';
 import { detectPi, listPiSessions, importPiSession, exportToPi, runPi, PI } from '../src/pi.js';
 import * as ui from '../src/ui.js';
+import { ensureWorkspace, loadMemory, remember, searchMemory, learnFromConversation, workspaceDir } from '../src/memory.js';
+import { loadSkills, skillIndex, matchSkills } from '../src/skills.js';
+import { addCronJob, loadCronJobs, removeCronJob } from '../src/cron.js';
+import { loadQueue, enqueue } from '../src/queue.js';
+import { Gateway, startDetached, stopDaemon, daemonPid, logFile } from '../src/daemon.js';
 
 const args = argv.slice(2);
 const flag = name => args.includes(name);
@@ -39,16 +44,159 @@ Usage:
   mochibuff --model <name>      override model for this run
   mochibuff --from-pi           start from the latest pi session in this dir
   mochibuff --yes <prompt>      skip permission prompts
+  mochibuff daemon start|stop|status|run   resident gateway (HTTP API,
+                                heartbeat, cron, inbox, queue worker)
+  mochibuff cron add "daily 07:00" "<prompt>" | list | remove <id>
+  mochibuff heartbeat           run the HEARTBEAT.md checklist once
+  mochibuff memory [add|search] persistent memory (MEMORY.md + daily notes)
+  mochibuff skills [show <name>|<query>]    saved skill procedures
+  mochibuff queue [add "<prompt>"]          daemon task queue
 
 Config: ~/.config/mochibuff/config.json, .mochibuff.json, or env
   MOCHIBUFF_API_KEY / MOCHIBUFF_BASE_URL / MOCHIBUFF_MODEL`);
   process.exit(0);
 }
-if (flag('--version') || flag('-v')) { console.log('mochibuff 0.2.1'); process.exit(0); }
+if (flag('--version') || flag('-v')) { console.log('mochibuff 0.3.0'); process.exit(0); }
+
+
+// ---- resident-agent subcommands (daemon / cron / memory / skills / queue)
+const SUBCOMMANDS = ['daemon', 'gateway', 'cron', 'memory', 'skills', 'queue', 'heartbeat'];
+if (SUBCOMMANDS.includes(args[0])) {
+  const [sub, action, ...rest] = args;
+  const subCfg = await loadConfig({ root });
+  if (modelArg) subCfg.model = modelArg;
+  const makeSubClient = () => {
+    if (mock) return new MockClient();
+    if (!subCfg.apiKey) {
+      console.error('No API key. Set MOCHIBUFF_API_KEY or run with --mock.');
+      process.exit(2);
+    }
+    return new OpenAIClient(subCfg);
+  };
+  // One agent run for daemon/heartbeat work: memory + skills injected,
+  // mutating tools only with --yes or gateway.autoApprove in config.
+  const runTask = async (taskPrompt, source) => {
+    const [instructions, agents, memory, skills] = await Promise.all([
+      loadInstructions(root), loadAgents(root), loadMemory(), loadSkills(root)]);
+    const mcpHub = await new McpHub(subCfg.mcpServers).start();
+    try {
+      const auto = yes || subCfg.gateway?.autoApprove;
+      const { answer, messages } = await runAgent({
+        client: makeSubClient(), root, prompt: taskPrompt,
+        confirm: async () => !!auto,
+        instructions: [instructions, memory, skillIndex(skills)].filter(Boolean).join('\n\n'),
+        agents, mcp: mcpHub, maxSteps: subCfg.maxSteps, contextTokens: subCfg.contextTokens,
+      });
+      await learnFromConversation(messages).catch(() => {});
+      return answer;
+    } finally { mcpHub.stop(); }
+  };
+
+  if (sub === 'daemon' || sub === 'gateway') {
+    if (action === 'start') {
+      const extra = args.slice(2).filter(a => a === '--mock' || a === '--yes' || a === '-y');
+      const { pid, already } = await startDetached({ root, extraArgs: extra });
+      console.log(already ? `gateway already running (pid ${pid})` : `gateway started (pid ${pid})`);
+      console.log(`dashboard http://${subCfg.gateway.host}:${subCfg.gateway.port}/ · log ${logFile()}`);
+    } else if (action === 'stop') {
+      console.log(await stopDaemon() ? 'gateway stopped' : 'gateway not running');
+    } else if (action === 'status') {
+      const pid = await daemonPid();
+      if (!pid) { console.log('gateway not running'); }
+      else {
+        console.log(`gateway running (pid ${pid})`);
+        try {
+          const res = await fetch(`http://${subCfg.gateway.host}:${subCfg.gateway.port}/status`);
+          console.log(JSON.stringify(await res.json(), null, 2));
+        } catch { console.log('(status endpoint unreachable)'); }
+      }
+    } else if (action === 'run' || !action) {
+      const gw = new Gateway({
+        root, runTask, cfg: { ...subCfg, model: mock ? 'mock' : subCfg.model },
+        log: line => console.log(line),
+      });
+      const shutdown = async () => { await gw.stop(); process.exit(0); };
+      process.on('SIGTERM', shutdown);
+      process.on('SIGINT', shutdown);
+      await gw.start();
+      console.log(`mochibuff gateway on http://${gw.cfg.host}:${gw.cfg.port}/ — Ctrl-C to stop`);
+      await new Promise(() => {}); // stay resident
+    } else {
+      console.error('usage: mochibuff daemon start|stop|status|run [--mock] [--yes]');
+      process.exit(2);
+    }
+  } else if (sub === 'heartbeat') {
+    const gw = new Gateway({ root, runTask, cfg: subCfg, log: line => console.log(line) });
+    await ensureWorkspace();
+    const result = await gw.heartbeat();
+    console.log(result.result === 'ok' ? 'HEARTBEAT_OK' : result.result);
+  } else if (sub === 'cron') {
+    if (action === 'add') {
+      // mochibuff cron add "daily 07:00" "check the build"
+      const [schedule, ...promptParts] = rest;
+      if (!schedule || !promptParts.length) {
+        console.error('usage: mochibuff cron add "<schedule>" "<prompt>"');
+        process.exit(2);
+      }
+      const job = await addCronJob({ schedule, prompt: promptParts.join(' ') });
+      console.log(`cron ${job.id}: ${job.schedule.label} -> next ${job.nextRun}\n  ${job.prompt}`);
+    } else if (action === 'list' || !action) {
+      const jobs = await loadCronJobs();
+      if (!jobs.length) console.log('(no cron jobs — mochibuff cron add "daily 07:00" "...")');
+      for (const j of jobs) {
+        console.log(`${j.id}  ${j.schedule.label}  next ${j.nextRun}  runs ${j.runs}  ${j.prompt}`);
+      }
+    } else if (action === 'remove' || action === 'rm') {
+      console.log(await removeCronJob(rest[0] || '') ? 'removed' : 'no such job');
+    } else {
+      console.error('usage: mochibuff cron add|list|remove');
+      process.exit(2);
+    }
+  } else if (sub === 'memory') {
+    await ensureWorkspace();
+    if (action === 'add') {
+      console.log(await remember(rest.join(' ')) ? 'remembered' : 'already in memory');
+    } else if (action === 'search') {
+      const hits = await searchMemory(rest.join(' '));
+      console.log(hits.length ? hits.map(h => `${h.file}: ${h.line}`).join('\n') : '(no hits)');
+    } else {
+      console.log(`workspace: ${workspaceDir()}`);
+      console.log(await loadMemory() || '(memory empty)');
+    }
+  } else if (sub === 'skills') {
+    const skills = await loadSkills(root);
+    if (action === 'show') {
+      const hit = skills.find(s => s.name === rest[0]);
+      console.log(hit ? `# ${hit.name}\n${hit.description}\n\n${hit.body}` : 'no such skill');
+    } else if (action) {
+      const hits = matchSkills(skills, [action, ...rest].join(' '));
+      console.log(hits.length ? hits.map(s => `${s.name} — ${s.description}`).join('\n') : '(no matching skills)');
+    } else {
+      console.log(skills.length
+        ? skills.map(s => `${s.name} (${s.source}) — ${s.description}`).join('\n')
+        : '(no skills yet — the agent saves them with skill_save, or drop SKILL.md files in the workspace skills/)');
+    }
+  } else if (sub === 'queue') {
+    if (action === 'add') {
+      const task = await enqueue(rest.join(' '), { source: 'cli' });
+      console.log(`queued ${task.id} (daemon will pick it up)`);
+    } else {
+      const tasks = await loadQueue();
+      if (!tasks.length) console.log('(queue empty)');
+      for (const t of tasks.slice(-20)) {
+        console.log(`${t.id}  ${t.status}  ${t.source}  attempts ${t.attempts}  ${t.prompt.slice(0, 70)}`);
+      }
+    }
+  }
+  process.exit(0);
+}
 
 const cfg = await loadConfig({ root });
 if (modelArg) cfg.model = modelArg;
-const instructions = await loadInstructions(root);
+const [projectInstructions, memoryText, skills] = await Promise.all([
+  loadInstructions(root), loadMemory().catch(() => ''), loadSkills(root).catch(() => [])]);
+const instructions = [projectInstructions, memoryText, skillIndex(skills)]
+  .filter(Boolean).join('\n\n');
 const agents = await loadAgents(root);
 const customCommands = await loadCustomCommands(root);
 const mcp = await new McpHub(cfg.mcpServers).start();
@@ -103,6 +251,10 @@ const HELP = `/help            this list
 /mcp             list MCP servers and tools
 /sessions        list saved sessions
 /todos           show the todo list
+/memory          show persistent memory (MEMORY.md + daily notes)
+/remember <text> save a fact to long-term memory
+/skills          list saved skill procedures
+/learn <name>    save the last exchange as a skill procedure
 /pi              pi coexistence status (π)
 /pi sessions     list pi sessions for this directory
 /pi import [id]  import a pi session into this conversation
@@ -172,6 +324,32 @@ async function handle(line) {
       for (const s of list.slice(0, 20)) {
         console.log(`${s.id}  ${s.updatedAt?.slice(0, 16) || ''}  ${s.turns} turns  ${s.title}`);
       }
+      return true;
+    }
+    case '/memory':
+      console.log(await loadMemory() || '(memory empty)');
+      return true;
+    case '/remember':
+      console.log(await remember(argText) ? 'remembered' : 'already in memory');
+      return true;
+    case '/skills': {
+      const list = await loadSkills(root);
+      console.log(list.length
+        ? list.map(s => `${s.name} (${s.source}) — ${s.description}`).join('\n')
+        : '(no skills yet)');
+      return true;
+    }
+    case '/learn': {
+      const { saveSkill } = await import('../src/skills.js');
+      const name = argText || 'learned-procedure';
+      const lastUser = [...history].reverse().find(m => m.role === 'user')?.content || '';
+      const lastAnswer = [...history].reverse().find(m => m.role === 'assistant' && m.content)?.content || '';
+      const file = await saveSkill({
+        name,
+        description: `Procedure learned from: ${String(lastUser).slice(0, 80)}`,
+        body: `## Task\n${lastUser}\n\n## What worked\n${lastAnswer}`,
+      });
+      console.log(`skill saved: ${file}`);
       return true;
     }
     case '/todos': {
@@ -271,6 +449,7 @@ async function handle(line) {
   } finally { spin.stop(); }
   history = messages.filter(m => m.role !== 'system');
   await persist();
+  await learnFromConversation(history).catch(() => {});
   ui.statusBar({ model: modelName(), steps, tokens: messagesTokens(messages), contextTokens: cfg.contextTokens });
   return true;
 }
