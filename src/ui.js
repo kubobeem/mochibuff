@@ -29,9 +29,12 @@ export function diffBlock(text) {
     else console.log(dim(l));
   }
 }
-export function statusBar({ model, steps }) {
+export function statusBar({ model, steps, tokens, contextTokens }) {
   console.log(dim('─'.repeat(width())));
-  console.log(dim(` ${model} · ${steps} tool steps · ctrl+c to interrupt`));
+  const ctx = tokens != null
+    ? ` · ctx ~${Math.round(tokens / 100) / 10}k${contextTokens ? '/' + Math.round(contextTokens / 1000) + 'k' : ''}`
+    : '';
+  console.log(dim(` ${model} · ${steps} tool steps${ctx} · ctrl+c to interrupt`));
 }
 export class Spinner {
   constructor(label = 'thinking') { this.label = label; this.i = 0; }
@@ -42,3 +45,14 @@ export class Spinner {
   }
   stop() { if (this.t) { clearInterval(this.t); process.stdout.write('\r\x1b[K'); } }
 }
+
+export function todoList(todos) {
+  for (const t of todos) {
+    const mark = t.status === 'done' ? green('✓') : t.status === 'in_progress' ? yellow('◐') : dim('○');
+    console.log(`  ${mark} ${t.status === 'done' ? dim(t.content) : t.content}`);
+  }
+}
+export function subagentLine(name, description) {
+  console.log(cyan('⤷ ') + bold(`task[${name}]`) + (description ? dim(' ' + description) : ''));
+}
+export function notice(text) { console.log(yellow('· ') + dim(text)); }
