@@ -63,13 +63,6 @@ Usage:
   mochibuff memory [add|search] persistent memory (MEMORY.md + daily notes)
   mochibuff skills [show <name>|<query>]    saved skill procedures
   mochibuff queue [add "<prompt>"]          daemon task queue
-  mochibuff omikuji | calendar | haiku [text]   today's fortune / calendar / 5-7-5
-  mochibuff pet [feed]          the thing living in your terminal
-  mochibuff grave [bury <file>|resurrect <id>]  deleted files rest here
-  mochibuff capsule seal <YYYY-MM-DD> "<text>" | list | open <id>
-  mochibuff pomo [minutes] [label] | status | stop   focus timer
-  mochibuff dream | nag         dream diary / unsolicited proposals
-  mochibuff letter send <inbox-dir> "<text>" | list  write to another agent
   mochibuff map | search "<query>"   repo map / BM25 code search
   mochibuff verify              run detected test/lint/build commands
   mochibuff eval [--mock]       measured success rate on built-in tasks
@@ -403,21 +396,14 @@ const HELP = `/help            this list
 /remember <text> save a fact to long-term memory
 /skills          list saved skill procedures
 /learn <name>    save the last exchange as a skill procedure
-/pi              pi coexistence status (π)
+/pi              pi session interop status
 /pi sessions     list pi sessions for this directory
 /pi import [id]  import a pi session into this conversation
 /pi export       export this session as a pi session file
 /pi <prompt>     delegate one-shot to the pi binary
-/omikuji         today's fortune (seeded by date + git HEAD)
-/calendar        干支・六曜・挨拶
-/haiku [text]    5-7-5 from text (default: recent commit messages)
-/pet             the thing living in your terminal
-/pomo [min]      focus timer (status with no arg)
-/dream           re-read old sessions, write a dream diary
 /map             repository map (files + symbols, ranked)
 /search <query>  BM25 relevance search over the repo
 /plan <task>     plan -> execute -> review, checklist-driven
-/nag             unsolicited refactor proposals (never applied)
 /diff            git diff of the workspace
 /init            write a MOCHIBUFF.md project guide
 /exit            quit
@@ -650,8 +636,7 @@ async function handle(line) {
   } finally { spin.stop(); }
   history = messages.filter(m => m.role !== 'system');
   await persist();
-  const fed = await feedPet(1 + steps).catch(() => null);
-  if (fed?.evolved) ui.notice(`もちが進化した: ${formatPet(fed.pet).split('\n').slice(-2).join(' ')}`);
+  await feedPet(1 + steps).catch(() => null);
   await learnFromConversation(history).catch(() => {});
   ui.statusBar({ model: modelName(), steps, tokens: messagesTokens(messages), contextTokens: cfg.contextTokens });
   return true;
