@@ -19,6 +19,10 @@ import { ensureWorkspace, loadHeartbeat, appendDaily, inboxDir, workspaceDir } f
 import { loadCronJobs, saveCronJobs, dueCronJobs, markCronRun } from './cron.js';
 import { loadQueue, saveQueue, enqueue, nextTask, completeTask, failTask, pruneQueue } from './queue.js';
 import { checkPomo, dream, nag } from './weird.js';
+import { channelConfig, enabledChannels, parseChannelEvent, sendChannelMessage,
+  senderAllowed, verifyLineSignature, TelegramPoller } from './channels.js';
+import { routeProfile, listProfiles } from './profiles.js';
+import { controlUiHtml, redactConfig } from './controlui.js';
 
 export const pidFile = (env = process.env) => path.join(configDir(env), 'daemon.pid');
 export const logFile = (env = process.env) => path.join(configDir(env), 'daemon.log');
@@ -72,6 +76,8 @@ export class Gateway {
       nagMs: cfg.nagMs ?? 0,
       model: cfg.model || 'mock',
     };
+    this.fullCfg = cfg;
+    this.channelPollers = [];
     this.log = log;
     this.state = 'starting';
     this.startedAt = new Date().toISOString();
@@ -106,6 +112,8 @@ export class Gateway {
       lastHeartbeat: this.lastHeartbeat,
       queue: { pending: count('pending'), running: count('running'), done: count('done'), failed: count('failed') },
       cronJobs: jobs.length,
+      channels: enabledChannels(this.fullCfg, this.env),
+      profiles: ['default', ...listProfiles(this.fullCfg).map(p => p.name)],
       recentTasks: tasks.slice(-20).reverse(),
     };
   }
@@ -205,7 +213,12 @@ export class Gateway {
         await saveQueue(tasks, this.env);
         await this.fileLog(`task ${task.id} (${task.source}): ${task.prompt.slice(0, 80)}`);
         try {
-          const answer = await this.runTask(task.prompt, task.source);
+          const answer = await this.runTask(task.prompt, task.source, task.meta || {});
+          if (task.meta?.channel && task.meta?.target != null) {
+            await sendChannelMessage(task.meta.channel, this.fullCfg,
+              task.meta.target, answer, { replyTo: task.meta.replyTo })
+              .catch(e => this.fileLog(`channel reply failed: ${e.message}`));
+          }
           tasks = await loadQueue(this.env);
           const t = tasks.find(x => x.id === task.id) || task;
           completeTask(t, answer);
@@ -268,6 +281,22 @@ export class Gateway {
     if (req.method === 'GET' && (url.pathname === '/status' || url.pathname === '/health')) {
       return send(200, await this.status());
     }
+    if (req.method === 'GET' && url.pathname === '/ui') {
+      return send(200, controlUiHtml(), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/config') {
+      if (!this.authorized(req)) return send(401, { error: 'unauthorized' });
+      return send(200, redactConfig(this.fullCfg));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/logs') {
+      if (!this.authorized(req)) return send(401, { error: 'unauthorized' });
+      const text = await fs.readFile(logFile(this.env), 'utf8').catch(() => '');
+      return send(200, { lines: text.split('\n').filter(Boolean).slice(-200) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/tasks') {
+      if (!this.authorized(req)) return send(401, { error: 'unauthorized' });
+      return send(200, { tasks: (await loadQueue(this.env)).slice(-50).reverse() });
+    }
     if (req.method !== 'POST') return send(404, { error: 'not found' });
     if (!this.authorized(req)) return send(401, { error: 'unauthorized' });
     let body = '';
@@ -275,6 +304,7 @@ export class Gateway {
       body += chunk;
       if (body.length > 1e6) return send(413, { error: 'too large' });
     }
+    const rawBody = body;
     let data = {};
     try { data = JSON.parse(body || '{}'); } catch { data = { text: body }; }
     if (url.pathname === '/message' || url.pathname === '/tasks') {
@@ -291,6 +321,42 @@ export class Gateway {
       const task = await enqueue(text, { source: 'webhook', env: this.env });
       this.drainQueue().then(() => this.writeStatus()).catch(() => {});
       return send(202, { queued: true, id: task.id });
+    }
+    if (url.pathname === '/api/chat') {
+      const text = String(data.text || data.prompt || '').trim();
+      if (!text) return send(400, { error: 'text required' });
+      const profile = data.profile || routeProfile(this.fullCfg, { channel: 'control-ui' });
+      try {
+        const answer = await this.runTask(text, 'control-ui', { profile });
+        return send(200, { answer, profile });
+      } catch (e) { return send(500, { error: e.message }); }
+    }
+    if (url.pathname.startsWith('/channels/')) {
+      const name = url.pathname.split('/')[2];
+      const chanCfg = channelConfig(this.fullCfg, this.env)[name];
+      if (!chanCfg) return send(404, { error: 'unknown channel' });
+      if (name === 'line' && chanCfg.channelSecret &&
+          !verifyLineSignature(chanCfg.channelSecret, rawBody, req.headers['x-line-signature'])) {
+        return send(401, { error: 'bad line signature' });
+      }
+      const parsed = parseChannelEvent(name, data);
+      if (parsed && !Array.isArray(parsed) && parsed.challenge) {
+        return send(200, { challenge: parsed.challenge });
+      }
+      let queued = 0;
+      for (const msg of parsed || []) {
+        if (!senderAllowed(chanCfg, msg.senderId)) continue;
+        const profile = routeProfile(this.fullCfg,
+          { channel: name, senderId: msg.senderId });
+        await enqueue(msg.text, {
+          source: `channel:${name}`, env: this.env,
+          meta: { channel: name, target: msg.target, replyTo: msg.replyTo,
+            senderId: msg.senderId, profile },
+        });
+        queued++;
+      }
+      if (queued) this.drainQueue().then(() => this.writeStatus()).catch(() => {});
+      return send(202, { queued });
     }
     if (url.pathname === '/heartbeat') {
       const result = await this.heartbeat();
@@ -321,6 +387,22 @@ export class Gateway {
       await this.heartbeat();
       await this.writeStatus();
     });
+    if (enabledChannels(this.fullCfg, this.env).includes('telegram')) {
+      const poller = new TelegramPoller(this.fullCfg, async msg => {
+        const profile = routeProfile(this.fullCfg,
+          { channel: 'telegram', senderId: msg.senderId });
+        await enqueue(msg.text, {
+          source: 'channel:telegram', env: this.env,
+          meta: { channel: 'telegram', target: msg.target,
+            replyTo: msg.replyTo, senderId: msg.senderId, profile },
+        });
+        this.drainQueue().then(() => this.writeStatus()).catch(() => {});
+        return null; // reply is sent by drainQueue when the task finishes
+      });
+      this.channelPollers.push(poller);
+      poller.run(line => this.fileLog(line)).catch(() => {});
+      await this.fileLog('telegram channel polling started');
+    }
     await this.fileLog(`gateway up on http://${this.cfg.host}:${this.cfg.port} (pid ${process.pid}, heartbeat ${this.cfg.heartbeatMs / 1000}s)`);
     await this.tick();
     return this;
@@ -328,6 +410,8 @@ export class Gateway {
 
   async stop() {
     this.state = 'stopped';
+    for (const p of this.channelPollers) p.stop();
+    this.channelPollers = [];
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     if (this.server) await new Promise(r => this.server.close(r));
