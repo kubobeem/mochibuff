@@ -35,7 +35,20 @@ export async function loadPlugins(root = process.cwd(), env = process.env) {
     for (const name of names) {
       const file = path.join(dir, name);
       try {
-        const mod = await import('file://' + file + '?t=' + Date.now());
+        let mod;
+        try {
+          mod = await import('file://' + file + '?t=' + Date.now());
+        } catch (e) {
+          // A .js plugin outside a type:module package is parsed as
+          // CommonJS on Node 18, so `export default` fails there.
+          // Fall back to importing the source as an ES module via a
+          // data: URL (self-contained plugins; use .mjs for plugins
+          // with relative imports).
+          if (!/export|import/.test(e.message) && e.name !== 'SyntaxError') throw e;
+          const source = await fs.readFile(file, 'utf8');
+          mod = await import('data:text/javascript;base64,' +
+            Buffer.from(source).toString('base64'));
+        }
         const p = mod.default || mod;
         if (!p || typeof p !== 'object') throw new Error('plugin must export an object');
         plugins.push({
