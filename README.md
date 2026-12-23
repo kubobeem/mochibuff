@@ -2,14 +2,14 @@
 
 A tiny, dependency-free, Claude Code-style terminal coding agent that works with **any OpenAI-compatible API** — bring your own key, your own endpoint, your own model.
 
-Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/CodebuffAI/freebuff) (Apache-2.0) and its multi-agent ideas; this is a clean-room, single-file-feel reimplementation focused on the terminal UX, not a fork. No ads, no account, no hosted service — just a CLI.
+Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/CodebuffAI/freebuff) (Apache-2.0) and its multi-agent ideas; this is a clean-room reimplementation focused on the terminal UX, not a fork. No ads, no account, no hosted service — just a CLI.
 
 ## Why
 
 - **BYOK / any endpoint**: OpenAI, OpenRouter, DeepSeek, local llama.cpp / Ollama OpenAI-compat servers, or any provider that speaks `/v1/chat/completions` with tool calling.
-- **Claude Code-like operation**: REPL with slash commands, tool-call display (`⏺ read_file(...)`), diff preview before edits, and permission prompts for anything that mutates your workspace.
-- **Zero dependencies**: plain Node.js ≥ 18. `npm install` installs nothing.
-- **Small enough to read**: the whole agent is ~400 lines.
+- **Claude Code-like operation**: REPL with slash commands, streaming replies, tool-call display (`⏺ read_file(...)`), unified-diff preview before edits, permission prompts for anything that mutates your workspace, todo lists, sub-agents, MCP, session resume.
+- **Zero dependencies**: plain Node.js ≥ 18. `npm install` installs nothing. Runs in Termux on Android.
+- **Small enough to read**: ~1,200 lines of source, no build step.
 
 ## Quick start
 
@@ -27,6 +27,8 @@ export MOCHIBUFF_MODEL=gpt-4o-mini                    # or your model
 node bin/mochibuff.js            # REPL in your project dir
 node bin/mochibuff.js "fix the failing test"   # one-shot
 node bin/mochibuff.js --yes "add a README badge"  # skip permission prompts
+node bin/mochibuff.js --continue               # resume latest session
+node bin/mochibuff.js --resume 20261223        # resume by id prefix
 ```
 
 Or link it globally: `npm link` then `mochibuff` anywhere.
@@ -48,74 +50,110 @@ node bin/mochibuff.js
 ```
 
 The TUI is plain ANSI (opencode-style header box, tool lines, diff colors,
-status bar, spinner) and degrades to plain text when stdout is not a TTY,
-which keeps it usable in Termux, SSH, and pipes alike.
+status bar with context estimate, spinner) and degrades to plain text when
+stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
 
-## Demo (mock mode, real tools)
+## Features
 
-```text
-$ node bin/mochibuff.js --mock "list files"
-╭──────────────────────────────────────────────────────────────────────────────╮
-│  mochibuff · tiny coding agent for any OpenAI-compatible API
-│  model: mock   cwd: /home/you/mochibuff
-╰──────────────────────────────────────────────────────────────────────────────╯
-  /help commands · /model · /diff · /clear · /exit · mutating tools ask first
-
-┃ list files
-⏺ list_files({})
-  ⎿ .gitignore
-Mock run OK. I listed the workspace via the list_files tool and got:
-.gitignore
-LICENSE
-NOTICE
-README.md
-bin/mochibuff.js
-package.json
-src/agent.js
-src/tools.js
-src/ui.js
-test/agent.test.js
-────────────────────────────────────────────────────────────────────────────────
- mock · 1 tool steps · ctrl+c to interrupt
-```
+- **Streaming** responses (SSE), with tool-call fragments reassembled.
+- **Sub-agents** (Codebuff-style): the main agent delegates via the `task`
+  tool to `explore` / `review` / `plan` (read-only) or `general`. Define your
+  own in `.mochibuff/agents/*.md` with frontmatter (`name`, `description`,
+  `tools`) and the system prompt as the body.
+- **MCP client** (stdio): configure `mcpServers` and their tools appear as
+  `mcp__<server>__<tool>`, permission-gated like other mutating tools.
+- **Sessions**: every conversation is saved under
+  `~/.config/mochibuff/sessions/`; `--continue` / `--resume [id]` / `/sessions`.
+- **Context management**: token estimation in the status bar, auto-compaction
+  (model-written summary, extractive fallback) past `contextTokens`, `/compact`.
+- **Project instructions**: `MOCHIBUFF.md`, `AGENTS.md`, `CLAUDE.md`, and
+  `.mochibuff/instructions.md` are loaded into the system prompt. `/init`
+  asks the agent to write one.
+- **Custom slash commands**: `.mochibuff/commands/*.md` (project) or
+  `~/.config/mochibuff/commands/*.md` (user); `$ARGUMENTS` is substituted.
+- **Todos**: the agent maintains `.mochibuff/todos.json` via
+  `todo_write` / `todo_read`; `/todos` shows it.
+- **Usage & cost**: `/cost` reports tokens; add a `prices` table
+  (`{ "model": [inputPer1M, outputPer1M] }`) to config for a $ estimate.
 
 ## Slash commands
 
 | Command | What |
 | --- | --- |
-| `/help` | list commands |
-| `/model` | show current model + endpoint |
+| `/help` | list commands (incl. custom) |
+| `/model [name]` | show or switch model |
 | `/clear` | clear conversation history |
+| `/compact` | summarize history to free context |
+| `/cost` | token usage + estimated cost |
+| `/context` | context size estimate |
+| `/config` | effective configuration |
+| `/agents` | list sub-agents |
+| `/mcp` | list MCP servers and tools |
+| `/sessions` | list saved sessions |
+| `/todos` | show the todo list |
 | `/diff` | `git diff` of the workspace |
-| `/init` | ask the agent to write a `MOCHIBUFF.md` project guide |
+| `/init` | write a `MOCHIBUFF.md` project guide |
 | `/exit` | quit |
 
 ## Tools the model can call
 
-`read_file`, `write_file`, `edit_file` (exact replace), `list_files`, `grep`, `bash`.
-Mutating tools (`write_file`, `edit_file`, `bash`) show a diff / command and ask
-`Allow? [y/N/always]` first, unless `--yes`. Paths are jailed to the workspace.
+`read_file` (line offset/limit), `write_file`, `edit_file` (exact replace,
+ambiguity-checked), `list_files`, `glob`, `grep`, `bash`, `todo_write`,
+`todo_read`, `web_fetch`, `task` (sub-agents), plus any MCP tools.
+Mutating tools (`write_file`, `edit_file`, `bash`, MCP) show a diff / command
+and ask `Allow? [y/N/always]` first, unless `--yes`. Paths are jailed to the
+workspace.
 
 ## Configuration
+
+Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
+`.mochibuff.json` (project) → environment variables.
+
+```jsonc
+// ~/.config/mochibuff/config.json
+{
+  "baseUrl": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini",
+  "apiKey": "sk-...",
+  "maxSteps": 25,
+  "contextTokens": 100000,
+  "stream": true,
+  "prices": { "gpt-4o-mini": [0.15, 0.6] },
+  "mcpServers": {
+    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
+  }
+}
+```
 
 | Env | Default |
 | --- | --- |
 | `MOCHIBUFF_API_KEY` (or `OPENAI_API_KEY`) | — required unless `--mock` |
 | `MOCHIBUFF_BASE_URL` | `https://api.openai.com/v1` |
 | `MOCHIBUFF_MODEL` | `gpt-4o-mini` |
+| `MOCHIBUFF_HOME` | `~/.config/mochibuff` |
+
+## Layout
+
+```text
+bin/mochibuff.js   CLI: flags, REPL, slash commands
+src/agent.js       agent loop, streaming client, sub-agents, usage
+src/tools.js       tool schemas + implementations
+src/agents.js      built-in + custom sub-agent definitions
+src/mcp.js         MCP stdio client
+src/config.js      config layering + project instructions
+src/session.js     session save / resume
+src/context.js     token estimate, trim, compaction
+src/commands.js    custom slash commands
+src/diff.js        unified diff (LCS, hunks)
+src/ui.js          opencode-style ANSI UI
+```
 
 ## Tests
 
 ```bash
-npm test   # node --test, 4 tests: mock end-to-end, edit tools, path jail, permission denial
+npm test   # node --test, 19 tests: mock E2E, tools, diff, context,
+           # sessions, config, agents/commands, sub-agents, MCP, streaming
 ```
-
-## Roadmap
-
-- Streaming responses
-- Sub-agents (file-picker / reviewer), Codebuff-style
-- MCP client support
-- Session resume
 
 ## License
 
