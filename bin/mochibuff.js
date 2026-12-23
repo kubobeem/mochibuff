@@ -22,6 +22,10 @@ import {
   startPomo, pomoStatus, stopPomo, loadSoul, moodHint, dream, nag,
   sendLetter, listSentLetters,
 } from '../src/weird.js';
+import {
+  buildRepoMap, searchCode, relevantContext, runVerify, detectVerifyCommands,
+  ResponseCache, cachedClient, RouterClient, runEval, formatEval,
+} from '../src/perf.js';
 
 const args = argv.slice(2);
 const flag = name => args.includes(name);
@@ -35,8 +39,10 @@ const resumeId = flagValue('--resume');
 const continueLast = flag('--continue') || flag('-c');
 const fromPi = flag('--from-pi');
 const modelArg = flagValue('--model');
+const verifyArg = flagValue('--verify'); // off|syntax|test
+const planMode = flag('--plan');
 const prompt = args.filter((a, i) =>
-  !a.startsWith('-') && args[i - 1] !== '--resume' && args[i - 1] !== '--model').join(' ');
+  !a.startsWith('-') && !['--resume', '--model', '--verify'].includes(args[i - 1])).join(' ');
 const root = cwd();
 
 if (flag('--help') || flag('-h')) {
@@ -64,17 +70,36 @@ Usage:
   mochibuff pomo [minutes] [label] | status | stop   focus timer
   mochibuff dream | nag         dream diary / unsolicited proposals
   mochibuff letter send <inbox-dir> "<text>" | list  write to another agent
+  mochibuff map | search "<query>"   repo map / BM25 code search
+  mochibuff verify              run detected test/lint/build commands
+  mochibuff eval [--mock]       measured success rate on built-in tasks
+  mochibuff --plan "<task>"     plan -> execute -> review separation
+  mochibuff --verify test|syntax|off   self-check after edits (default syntax)
 
 Config: ~/.config/mochibuff/config.json, .mochibuff.json, or env
   MOCHIBUFF_API_KEY / MOCHIBUFF_BASE_URL / MOCHIBUFF_MODEL`);
   process.exit(0);
 }
-if (flag('--version') || flag('-v')) { console.log('mochibuff 0.4.0'); process.exit(0); }
+if (flag('--version') || flag('-v')) { console.log('mochibuff 0.5.0'); process.exit(0); }
 
+
+// Client construction: optional cheap/strong routing with fallback,
+// wrapped in the on-disk response cache.
+function buildClient(c) {
+  const cache = c.cacheTtlMs > 0 ? new ResponseCache(process.env, { ttlMs: c.cacheTtlMs }) : null;
+  if (c.routing && (c.models?.cheap || c.models?.strong) && !modelArg) {
+    const mk = model => model ? new OpenAIClient({ ...c, model }) : null;
+    return cachedClient(new RouterClient({
+      cheap: mk(c.models.cheap), strong: mk(c.models.strong),
+    }), cache);
+  }
+  return cachedClient(new OpenAIClient(c), cache);
+}
 
 // ---- resident-agent subcommands (daemon / cron / memory / skills / queue)
 const SUBCOMMANDS = ['daemon', 'gateway', 'cron', 'memory', 'skills', 'queue', 'heartbeat',
-  'omikuji', 'calendar', 'haiku', 'pet', 'grave', 'capsule', 'pomo', 'dream', 'nag', 'letter'];
+  'omikuji', 'calendar', 'haiku', 'pet', 'grave', 'capsule', 'pomo', 'dream', 'nag', 'letter',
+  'map', 'search', 'verify', 'eval'];
 if (SUBCOMMANDS.includes(args[0])) {
   const [sub, action, ...rest] = args;
   const subCfg = await loadConfig({ root });
@@ -85,7 +110,7 @@ if (SUBCOMMANDS.includes(args[0])) {
       console.error('No API key. Set MOCHIBUFF_API_KEY or run with --mock.');
       process.exit(2);
     }
-    return new OpenAIClient(subCfg);
+    return buildClient(subCfg);
   };
   // One agent run for daemon/heartbeat work: memory + skills injected,
   // mutating tools only with --yes or gateway.autoApprove in config.
@@ -95,11 +120,14 @@ if (SUBCOMMANDS.includes(args[0])) {
     const mcpHub = await new McpHub(subCfg.mcpServers).start();
     try {
       const auto = yes || subCfg.gateway?.autoApprove;
+      const repoMap = subCfg.repoMap ? (await buildRepoMap(root).catch(() => null))?.text : '';
+      const relevant = subCfg.autoContext ? await relevantContext(root, taskPrompt).catch(() => '') : '';
       const { answer, messages } = await runAgent({
         client: makeSubClient(), root, prompt: taskPrompt,
         confirm: async () => !!auto,
-        instructions: [instructions, await loadSoul(root), await moodHint(), memory, skillIndex(skills)].filter(Boolean).join('\n\n'),
+        instructions: [instructions, await loadSoul(root), await moodHint(), memory, skillIndex(skills), repoMap, relevant].filter(Boolean).join('\n\n'),
         agents, mcp: mcpHub, maxSteps: subCfg.maxSteps, contextTokens: subCfg.contextTokens,
+        verify: verifyArg || subCfg.verify,
       });
       await learnFromConversation(messages).catch(() => {});
       return answer;
@@ -274,16 +302,49 @@ if (SUBCOMMANDS.includes(args[0])) {
       const sent = await listSentLetters();
       console.log(sent.length ? sent.join('\n') : '(まだ手紙を書いてない)');
     }
+  } else if (sub === 'map') {
+    console.log((await buildRepoMap(root, { maxChars: 20000 })).text);
+  } else if (sub === 'search') {
+    const hits = await searchCode(root, [action, ...rest].filter(Boolean).join(' '), 10);
+    console.log(hits.length
+      ? hits.map(h => `${h.path} (score ${h.score})\n  ${h.snippet}`).join('\n')
+      : '(no relevant files)');
+  } else if (sub === 'verify') {
+    const commands = await detectVerifyCommands(root);
+    if (!commands.length) console.log('(no test/lint/build commands detected)');
+    const v = await runVerify(root);
+    for (const r of v.results) {
+      console.log(`${r.ok ? '✔' : '✘'} ${r.name} (${r.ms}ms)`);
+      if (!r.ok) console.log(r.output.slice(-1500));
+    }
+    if (commands.length) console.log(v.ok ? 'VERIFY OK' : 'VERIFY FAILED');
+    process.exitCode = v.ok ? 0 : 1;
+  } else if (sub === 'eval') {
+    const report = await runEval({
+      mock,
+      runOne: async ({ root: evalRoot, prompt: evalPrompt }) => {
+        const { answer } = await runAgent({
+          client: makeSubClient(), root: evalRoot, prompt: evalPrompt,
+          confirm: async () => true, verify: verifyArg || subCfg.verify,
+          instructions: subCfg.repoMap ? (await buildRepoMap(evalRoot).catch(() => null))?.text || '' : '',
+        });
+        return { answer };
+      },
+    });
+    console.log(formatEval(report));
+    process.exitCode = report.rate === 1 ? 0 : 1;
   }
-  process.exit(0);
+  process.exit(process.exitCode || 0);
 }
 
 const cfg = await loadConfig({ root });
 if (modelArg) cfg.model = modelArg;
 const [projectInstructions, memoryText, skills] = await Promise.all([
   loadInstructions(root), loadMemory().catch(() => ''), loadSkills(root).catch(() => [])]);
+const repoMapText = cfg.repoMap
+  ? (await buildRepoMap(root).catch(() => null))?.text || '' : '';
 const instructions = [projectInstructions, await loadSoul(root), await moodHint(),
-  memoryText, skillIndex(skills)].filter(Boolean).join('\n\n');
+  memoryText, skillIndex(skills), repoMapText].filter(Boolean).join('\n\n');
 const agents = await loadAgents(root);
 const customCommands = await loadCustomCommands(root);
 const mcp = await new McpHub(cfg.mcpServers).start();
@@ -353,6 +414,9 @@ const HELP = `/help            this list
 /pet             the thing living in your terminal
 /pomo [min]      focus timer (status with no arg)
 /dream           re-read old sessions, write a dream diary
+/map             repository map (files + symbols, ranked)
+/search <query>  BM25 relevance search over the repo
+/plan <task>     plan -> execute -> review, checklist-driven
 /nag             unsolicited refactor proposals (never applied)
 /diff            git diff of the workspace
 /init            write a MOCHIBUFF.md project guide
@@ -392,12 +456,7 @@ async function handle(line) {
       } else console.log('nothing to compact yet');
       return true;
     }
-    case '/cost': {
-      const cost = usage.cost(cfg.prices, cfg.model);
-      console.log(`requests ${usage.requests} · prompt ${usage.prompt} tok · completion ${usage.completion} tok` +
-        (cost != null ? ` · ~$${cost.toFixed(4)}` : ' · (set prices in config for $ estimate)'));
-      return true;
-    }
+    case '/cost': console.log(usage.summary(cfg.prices, cfg.model)); return true;
     case '/context':
       console.log(`history ~${messagesTokens(history)} tokens (auto-compact at ${cfg.contextTokens})`);
       return true;
@@ -525,6 +584,17 @@ async function handle(line) {
       return true;
     }
     case '/dream': { const d = await dream(); console.log(d.diary); return true; }
+    case '/map': console.log((await buildRepoMap(root, { maxChars: 20000 })).text); return true;
+    case '/search': {
+      const hits = await searchCode(root, argText, 10);
+      console.log(hits.length
+        ? hits.map(h => `${h.path} (score ${h.score})\n  ${h.snippet}`).join('\n')
+        : '(no relevant files)');
+      return true;
+    }
+    case '/plan':
+      if (!argText) { console.log('usage: /plan <task>'); return true; }
+      return runPlanned(argText);
     case '/nag': {
       const n = await nag(root);
       console.log(n.findings.length ? n.findings.map(f => `- ${f}`).join('\n') : '特になし。きれいですね');
@@ -569,10 +639,13 @@ async function handle(line) {
   };
   let messages;
   try {
+    const relevant = cfg.autoContext ? await relevantContext(root, line).catch(() => '') : '';
     ({ messages } = await runAgent({
       client: makeClient(), root, prompt: line, history, confirm, log,
-      instructions, agents, mcp, usage,
+      instructions: [instructions, relevant].filter(Boolean).join('\n\n'),
+      agents, mcp, usage,
       maxSteps: cfg.maxSteps, contextTokens: cfg.contextTokens,
+      verify: verifyArg || cfg.verify,
     }));
   } finally { spin.stop(); }
   history = messages.filter(m => m.role !== 'system');
@@ -581,6 +654,45 @@ async function handle(line) {
   if (fed?.evolved) ui.notice(`もちが進化した: ${formatPet(fed.pet).split('\n').slice(-2).join(' ')}`);
   await learnFromConversation(history).catch(() => {});
   ui.statusBar({ model: modelName(), steps, tokens: messagesTokens(messages), contextTokens: cfg.contextTokens });
+  return true;
+}
+
+// Plan mode: plan (read-only) -> execute with checklist -> review.
+// Each phase is a separate agent run; the plan becomes todos.
+async function runPlanned(task) {
+  ui.notice('plan phase (read-only)');
+  const planRun = await runAgent({
+    client: makeClient(), root,
+    prompt: `Plan this task. Inspect the repo first. Output a numbered checklist of concrete steps, nothing else:\n${task}`,
+    history, confirm, instructions, agents, mcp, usage,
+    allowedTools: agents.plan.tools, system: agents.plan.system,
+    maxSteps: 15, contextTokens: cfg.contextTokens, verify: 'off',
+    log: e => { if (e.type === 'tool') ui.toolLine(e.name, e.args); },
+  });
+  const plan = planRun.answer || '';
+  console.log(plan);
+  const steps = plan.split('\n').map(l => l.match(/^\s*\d+[.)]\s*(.+)/)?.[1]).filter(Boolean);
+  if (steps.length) {
+    const { runTool } = await import('../src/tools.js');
+    await runTool('todo_write',
+      { todos: steps.map(content => ({ content, status: 'pending' })) }, root);
+    ui.todoList(steps.map(content => ({ content, status: 'pending' })));
+  }
+  ui.notice('execute phase');
+  const ok = await handle(`Execute this plan step by step, updating todos as you go. Task: ${task}\nPlan:\n${plan}`);
+  if (!ok) return ok;
+  ui.notice('review phase (read-only)');
+  const reviewRun = await runAgent({
+    client: makeClient(), root,
+    prompt: `Review the work just done for this task. Check the diff and run read-only checks. Report problems only, or say LGTM:\n${task}`,
+    history, confirm, instructions, agents, mcp, usage,
+    allowedTools: agents.review.tools, system: agents.review.system,
+    maxSteps: 15, contextTokens: cfg.contextTokens, verify: 'off',
+    log: e => { if (e.type === 'tool') ui.toolLine(e.name, e.args); },
+  });
+  console.log(reviewRun.answer || '(no review)');
+  history = reviewRun.messages.filter(m => m.role !== 'system');
+  await persist();
   return true;
 }
 
@@ -593,7 +705,8 @@ if (fromPi && !history.length) {
 }
 ui.banner({ model: modelName(), cwd: root });
 try {
-  if (prompt) await handle(prompt);
+  if (planMode && prompt) await runPlanned(prompt);
+  else if (prompt) await handle(prompt);
   else {
     stdout.write('\n> ');
     for await (const line of rl) {
