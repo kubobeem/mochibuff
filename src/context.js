@@ -71,8 +71,7 @@ export async function compactHistory(messages, client) {
     } catch { /* fall through to extractive */ }
   }
   if (!summary) {
-    const lines = transcript.split('\n').filter(l => l.startsWith('[user]') || l.startsWith('[assistant]'));
-    summary = 'Earlier conversation (extractive summary):\n' + lines.slice(-20).join('\n').slice(0, 4000);
+    summary = importanceSummary(rest);
   }
   const lastUser = [...rest].reverse().find(m => m.role === 'user');
   const kept = lastUser && rest.at(-1) === lastUser ? [lastUser] : [];
@@ -82,4 +81,44 @@ export async function compactHistory(messages, client) {
     compacted: true,
     before: messagesTokens(messages),
   };
+}
+
+// Importance-scored extractive summary: errors, decisions, file paths
+// and user asks survive; chatter does not. Used when no model summary.
+export function importanceSummary(rest, maxChars = 4000) {
+  const scored = [];
+  for (const m of rest) {
+    const text = typeof m.content === 'string' ? m.content : '';
+    if (!text.trim()) continue;
+    let score = m.role === 'user' ? 3 : 1;
+    if (/error|fail|exception|エラー|失敗/i.test(text)) score += 3;
+    if (/\b[\w./-]+\.(js|ts|py|md|json|rs|go)\b/.test(text)) score += 2;
+    if (/decid|決定|TODO|FIXME|must|never|always/i.test(text)) score += 2;
+    if (m.role === 'tool') score -= 1;
+    scored.push({ score, line: `[${m.role}] ${text.replace(/\s+/g, ' ').slice(0, 300)}` });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const kept = [];
+  let used = 0;
+  for (const { line } of scored) {
+    if (used + line.length > maxChars) break;
+    kept.push(line); used += line.length + 1;
+  }
+  return 'Earlier conversation (importance summary):\n' + kept.join('\n');
+}
+
+// Truncate old tool results in place: recent ones stay verbatim, older
+// ones keep head+tail. Tool output is usually the fattest part.
+export function pruneToolResults(messages, { keepRecent = 4, maxChars = 1200 } = {}) {
+  const toolIdx = messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter(i => i >= 0);
+  const old = new Set(toolIdx.slice(0, Math.max(0, toolIdx.length - keepRecent)));
+  let pruned = 0;
+  const out = messages.map((m, i) => {
+    if (!old.has(i) || typeof m.content !== 'string' || m.content.length <= maxChars) return m;
+    pruned++;
+    const head = m.content.slice(0, maxChars * 0.7);
+    const tail = m.content.slice(-maxChars * 0.2);
+    return { ...m, content: `${head}\n…[pruned ${m.content.length - maxChars} chars]…\n${tail}` };
+  });
+  return { messages: out, pruned };
 }
