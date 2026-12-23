@@ -8,7 +8,7 @@ export const BUILTIN_AGENTS = {
   explore: {
     name: 'explore',
     description: 'Read-only codebase exploration: find files, trace code, answer where/how questions.',
-    tools: ['read_file', 'list_files', 'glob', 'grep'],
+    tools: ['read_file', 'list_files', 'glob', 'grep', 'search_code'],
     system: `You are an exploration sub-agent. Search the codebase with your
 read-only tools and report concrete findings: file paths, key functions, how
 things connect. Do not propose edits unless asked. Be terse and specific.`,
@@ -16,7 +16,7 @@ things connect. Do not propose edits unless asked. Be terse and specific.`,
   review: {
     name: 'review',
     description: 'Read-only code review: bugs, risks, missing tests in a diff or files.',
-    tools: ['read_file', 'list_files', 'glob', 'grep', 'bash'],
+    tools: ['read_file', 'list_files', 'glob', 'grep', 'search_code', 'bash'],
     system: `You are a review sub-agent. Inspect the code or diff you are pointed
 at and report real problems first (correctness, security, broken edge cases),
 then minor ones. Cite file and line. If you find nothing serious, say so.
@@ -25,7 +25,7 @@ You may run read-only commands like git diff or tests via bash; never edit.`,
   plan: {
     name: 'plan',
     description: 'Read-only planning: turn a task into a concrete step-by-step plan.',
-    tools: ['read_file', 'list_files', 'glob', 'grep'],
+    tools: ['read_file', 'list_files', 'glob', 'grep', 'search_code'],
     system: `You are a planning sub-agent. Explore just enough to ground the plan
 in the actual codebase, then output numbered steps naming the files to touch
 and how to verify each step. Do not edit anything.`,
