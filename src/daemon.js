@@ -18,6 +18,7 @@ import { configDir } from './config.js';
 import { ensureWorkspace, loadHeartbeat, appendDaily, inboxDir, workspaceDir } from './memory.js';
 import { loadCronJobs, saveCronJobs, dueCronJobs, markCronRun } from './cron.js';
 import { loadQueue, saveQueue, enqueue, nextTask, completeTask, failTask, pruneQueue } from './queue.js';
+import { checkPomo, dream, nag } from './weird.js';
 
 export const pidFile = (env = process.env) => path.join(configDir(env), 'daemon.pid');
 export const logFile = (env = process.env) => path.join(configDir(env), 'daemon.log');
@@ -67,12 +68,16 @@ export class Gateway {
       maxAttempts: cfg.maxAttempts ?? 3,
       backoffMs: cfg.backoffMs ?? 30000,
       notifyWebhook: cfg.notifyWebhook || '',
+      dreamMs: cfg.dreamMs ?? 24 * 3600e3,
+      nagMs: cfg.nagMs ?? 0,
       model: cfg.model || 'mock',
     };
     this.log = log;
     this.state = 'starting';
     this.startedAt = new Date().toISOString();
     this.lastHeartbeat = null;
+    this.lastDreamAt = 0;
+    this.lastNagAt = 0;
     this.busy = false;
     this.timers = [];
     this.server = null;
@@ -220,10 +225,28 @@ export class Gateway {
     return ran;
   }
 
-  async tick() {
-    await this.tickCron();
+  async tick(now = new Date()) {
+    await this.tickCron(now);
     await this.tickInbox();
     await this.drainQueue();
+    const pomo = await checkPomo(this.env, now).catch(() => null);
+    if (pomo) {
+      await this.fileLog(`pomodoro done: ${pomo.label} (${pomo.minutes}m)`);
+      await appendDaily(`pomodoro done: ${pomo.label}`, this.env, now);
+      await this.notify(`🍅 pomodoro done: ${pomo.label} (${pomo.minutes}分)`);
+    }
+    // Strange resident behaviours, only while idle: dreaming over old
+    // sessions, and (opt-in) unsolicited refactor proposals.
+    if (!this.busy && this.cfg.dreamMs > 0 && now - this.lastDreamAt >= this.cfg.dreamMs) {
+      this.lastDreamAt = now.getTime();
+      const d = await dream(this.env, now).catch(() => null);
+      if (d) await this.fileLog(`dreamed over ${d.sessions} sessions -> ${d.file}`);
+    }
+    if (!this.busy && this.cfg.nagMs > 0 && now - this.lastNagAt >= this.cfg.nagMs) {
+      this.lastNagAt = now.getTime();
+      const n = await nag(this.root, this.env, now).catch(() => null);
+      if (n) await this.fileLog(`nag: ${n.findings.length} suggestions -> ${n.file}`);
+    }
     await this.writeStatus();
   }
 
