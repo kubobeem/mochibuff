@@ -15,6 +15,10 @@ export const DEFAULTS = {
   mcpServers: {},        // { name: { command, args?, env? } }
   // Optional price table for /cost, USD per 1M tokens: { model: [in, out] }
   prices: {},
+  // Gateway daemon (mochibuff daemon): HTTP API + heartbeat + cron.
+  gateway: { host: '127.0.0.1', port: 18790, token: '', autoApprove: false },
+  heartbeatMs: 30 * 60e3, // 0 disables the heartbeat
+  notifyWebhook: '',      // POST {text} here when a heartbeat needs attention
 };
 
 export function configDir(env = process.env) {
@@ -37,6 +41,7 @@ export async function loadConfig({ root = process.cwd(), env = process.env } = {
   const cfg = { ...DEFAULTS, ...(user || {}), ...(project || {}) };
   cfg.mcpServers = { ...(user?.mcpServers || {}), ...(project?.mcpServers || {}) };
   cfg.prices = { ...(user?.prices || {}), ...(project?.prices || {}) };
+  cfg.gateway = { ...DEFAULTS.gateway, ...(user?.gateway || {}), ...(project?.gateway || {}) };
   if (env.MOCHIBUFF_BASE_URL) cfg.baseUrl = env.MOCHIBUFF_BASE_URL;
   if (env.MOCHIBUFF_MODEL) cfg.model = env.MOCHIBUFF_MODEL;
   cfg.apiKey = env.MOCHIBUFF_API_KEY || env.OPENAI_API_KEY || cfg.apiKey || '';
