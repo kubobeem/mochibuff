@@ -16,6 +16,12 @@ import { loadSkills, skillIndex, matchSkills } from '../src/skills.js';
 import { addCronJob, loadCronJobs, removeCronJob } from '../src/cron.js';
 import { loadQueue, enqueue } from '../src/queue.js';
 import { Gateway, startDetached, stopDaemon, daemonPid, logFile } from '../src/daemon.js';
+import {
+  omikuji, formatOmikuji, calendarInfo, haiku, loadPet, feedPet, formatPet,
+  buryFile, listGraves, resurrect, sealCapsule, listCapsules, openCapsule,
+  startPomo, pomoStatus, stopPomo, loadSoul, moodHint, dream, nag,
+  sendLetter, listSentLetters,
+} from '../src/weird.js';
 
 const args = argv.slice(2);
 const flag = name => args.includes(name);
@@ -51,16 +57,24 @@ Usage:
   mochibuff memory [add|search] persistent memory (MEMORY.md + daily notes)
   mochibuff skills [show <name>|<query>]    saved skill procedures
   mochibuff queue [add "<prompt>"]          daemon task queue
+  mochibuff omikuji | calendar | haiku [text]   today's fortune / calendar / 5-7-5
+  mochibuff pet [feed]          the thing living in your terminal
+  mochibuff grave [bury <file>|resurrect <id>]  deleted files rest here
+  mochibuff capsule seal <YYYY-MM-DD> "<text>" | list | open <id>
+  mochibuff pomo [minutes] [label] | status | stop   focus timer
+  mochibuff dream | nag         dream diary / unsolicited proposals
+  mochibuff letter send <inbox-dir> "<text>" | list  write to another agent
 
 Config: ~/.config/mochibuff/config.json, .mochibuff.json, or env
   MOCHIBUFF_API_KEY / MOCHIBUFF_BASE_URL / MOCHIBUFF_MODEL`);
   process.exit(0);
 }
-if (flag('--version') || flag('-v')) { console.log('mochibuff 0.3.0'); process.exit(0); }
+if (flag('--version') || flag('-v')) { console.log('mochibuff 0.4.0'); process.exit(0); }
 
 
 // ---- resident-agent subcommands (daemon / cron / memory / skills / queue)
-const SUBCOMMANDS = ['daemon', 'gateway', 'cron', 'memory', 'skills', 'queue', 'heartbeat'];
+const SUBCOMMANDS = ['daemon', 'gateway', 'cron', 'memory', 'skills', 'queue', 'heartbeat',
+  'omikuji', 'calendar', 'haiku', 'pet', 'grave', 'capsule', 'pomo', 'dream', 'nag', 'letter'];
 if (SUBCOMMANDS.includes(args[0])) {
   const [sub, action, ...rest] = args;
   const subCfg = await loadConfig({ root });
@@ -84,7 +98,7 @@ if (SUBCOMMANDS.includes(args[0])) {
       const { answer, messages } = await runAgent({
         client: makeSubClient(), root, prompt: taskPrompt,
         confirm: async () => !!auto,
-        instructions: [instructions, memory, skillIndex(skills)].filter(Boolean).join('\n\n'),
+        instructions: [instructions, await loadSoul(root), await moodHint(), memory, skillIndex(skills)].filter(Boolean).join('\n\n'),
         agents, mcp: mcpHub, maxSteps: subCfg.maxSteps, contextTokens: subCfg.contextTokens,
       });
       await learnFromConversation(messages).catch(() => {});
@@ -187,6 +201,79 @@ if (SUBCOMMANDS.includes(args[0])) {
         console.log(`${t.id}  ${t.status}  ${t.source}  attempts ${t.attempts}  ${t.prompt.slice(0, 70)}`);
       }
     }
+  } else if (sub === 'omikuji' || sub === 'calendar') {
+    let head = '';
+    try { head = execSync('git rev-parse HEAD', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString().trim(); } catch { /* no git */ }
+    const { readdirSync } = await import('node:fs');
+    const files = readdirSync(root).filter(f => !f.startsWith('.'));
+    console.log(formatOmikuji(omikuji({ seedText: head, files })));
+  } else if (sub === 'haiku') {
+    let text = [action, ...rest].filter(Boolean).join(' ');
+    if (!text) {
+      try { text = execSync('git log --oneline -20', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString(); }
+      catch { text = 'もち コード 夜 ターミナル 静か 夢'; }
+    }
+    console.log(haiku(text));
+  } else if (sub === 'pet') {
+    if (action === 'feed') {
+      const { pet, evolved } = await feedPet(5);
+      console.log(formatPet(pet) + (evolved ? '\n進化した！' : ''));
+    } else console.log(formatPet(await loadPet()));
+  } else if (sub === 'grave') {
+    if (action === 'bury') {
+      const entry = await buryFile(root, rest[0]);
+      console.log(`buried ${entry.path} (id ${entry.id})\n墓碑銘: ${entry.epitaph}`);
+    } else if (action === 'resurrect') {
+      const entry = await resurrect(root, rest[0] || '');
+      console.log(`resurrected ${entry.path}`);
+    } else {
+      const graves = await listGraves();
+      console.log(graves.length
+        ? graves.map(g => `${g.id}  ${g.buriedAt.slice(0, 10)}  ${g.path} (${g.size}B)  「${g.epitaph}」`).join('\n')
+        : '(墓地は空)');
+    }
+  } else if (sub === 'capsule') {
+    if (action === 'seal') {
+      const [date, ...text] = rest;
+      const c = await sealCapsule(text.join(' '), date, process.env,
+        { passphrase: env.MOCHIBUFF_CAPSULE_PASSPHRASE || '' });
+      console.log(`sealed ${c.id}, opens ${c.openAt.slice(0, 10)}`);
+    } else if (action === 'open') {
+      console.log(await openCapsule(rest[0] || '', process.env,
+        { passphrase: env.MOCHIBUFF_CAPSULE_PASSPHRASE || '' }));
+    } else {
+      const list = await listCapsules();
+      console.log(list.length
+        ? list.map(c => `${c.id}  sealed ${c.sealedAt.slice(0, 10)}  opens ${c.openAt.slice(0, 10)}${c.ready ? '  (開けられる)' : ''}${c.passphrase ? '  🔒' : ''}`).join('\n')
+        : '(カプセルなし)');
+    }
+  } else if (sub === 'pomo') {
+    if (action === 'status') {
+      const p = await pomoStatus();
+      console.log(p ? `${p.label}: ${p.done ? 'done' : Math.ceil(p.remainMs / 60e3) + '分残り'} (BGM: ${p.bgm})` : '(タイマーなし)');
+    } else if (action === 'stop') {
+      console.log(await stopPomo() ? 'stopped' : '(タイマーなし)');
+    } else {
+      const minutes = parseInt(action, 10) || 25;
+      const p = await startPomo(minutes, rest.join(' '));
+      console.log(`🍅 ${p.label} ${minutes}分、${new Date(p.endsAt).toLocaleTimeString()} まで。BGM提案: ${p.bgm}`);
+    }
+  } else if (sub === 'dream') {
+    const d = await dream();
+    console.log(d.diary + `\n(${d.file})`);
+  } else if (sub === 'nag') {
+    const n = await nag(root);
+    console.log(n.findings.length ? n.findings.map(f => `- ${f}`).join('\n') : '特になし。きれいですね');
+    console.log(`(${n.file})`);
+  } else if (sub === 'letter') {
+    if (action === 'send') {
+      const [dir, ...text] = rest;
+      const sent = await sendLetter(dir, text.join(' '));
+      console.log(`letter delivered: ${sent.deliveredTo}`);
+    } else {
+      const sent = await listSentLetters();
+      console.log(sent.length ? sent.join('\n') : '(まだ手紙を書いてない)');
+    }
   }
   process.exit(0);
 }
@@ -195,8 +282,8 @@ const cfg = await loadConfig({ root });
 if (modelArg) cfg.model = modelArg;
 const [projectInstructions, memoryText, skills] = await Promise.all([
   loadInstructions(root), loadMemory().catch(() => ''), loadSkills(root).catch(() => [])]);
-const instructions = [projectInstructions, memoryText, skillIndex(skills)]
-  .filter(Boolean).join('\n\n');
+const instructions = [projectInstructions, await loadSoul(root), await moodHint(),
+  memoryText, skillIndex(skills)].filter(Boolean).join('\n\n');
 const agents = await loadAgents(root);
 const customCommands = await loadCustomCommands(root);
 const mcp = await new McpHub(cfg.mcpServers).start();
@@ -260,6 +347,13 @@ const HELP = `/help            this list
 /pi import [id]  import a pi session into this conversation
 /pi export       export this session as a pi session file
 /pi <prompt>     delegate one-shot to the pi binary
+/omikuji         today's fortune (seeded by date + git HEAD)
+/calendar        干支・六曜・挨拶
+/haiku [text]    5-7-5 from text (default: recent commit messages)
+/pet             the thing living in your terminal
+/pomo [min]      focus timer (status with no arg)
+/dream           re-read old sessions, write a dream diary
+/nag             unsolicited refactor proposals (never applied)
 /diff            git diff of the workspace
 /init            write a MOCHIBUFF.md project guide
 /exit            quit
@@ -402,6 +496,40 @@ async function handle(line) {
       } catch (e) { console.log('pi failed: ' + e.message); }
       return true;
     }
+    case '/omikuji': case '/calendar': {
+      let head = '';
+      try { head = execSync('git rev-parse HEAD', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString().trim(); } catch { /* no git */ }
+      const { readdirSync } = await import('node:fs');
+      console.log(formatOmikuji(omikuji({ seedText: head, files: readdirSync(root).filter(f => !f.startsWith('.')) })));
+      return true;
+    }
+    case '/haiku': {
+      let text = argText;
+      if (!text) {
+        try { text = execSync('git log --oneline -20', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString(); }
+        catch { text = 'もち コード 夜'; }
+      }
+      console.log(haiku(text));
+      return true;
+    }
+    case '/pet': console.log(formatPet(await loadPet())); return true;
+    case '/pomo': {
+      const minutes = parseInt(argText, 10);
+      if (minutes) {
+        const p = await startPomo(minutes);
+        console.log(`🍅 ${minutes}分、${new Date(p.endsAt).toLocaleTimeString()} まで。BGM提案: ${p.bgm}`);
+      } else {
+        const p = await pomoStatus();
+        console.log(p ? `${p.label}: ${p.done ? 'done' : Math.ceil(p.remainMs / 60e3) + '分残り'}` : '(タイマーなし — /pomo 25)');
+      }
+      return true;
+    }
+    case '/dream': { const d = await dream(); console.log(d.diary); return true; }
+    case '/nag': {
+      const n = await nag(root);
+      console.log(n.findings.length ? n.findings.map(f => `- ${f}`).join('\n') : '特になし。きれいですね');
+      return true;
+    }
     case '/diff':
       try { console.log(execSync('git diff', { cwd: root, ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString() || '(no diff)'); }
       catch { console.log('git diff failed (not a git repo?)'); }
@@ -449,6 +577,8 @@ async function handle(line) {
   } finally { spin.stop(); }
   history = messages.filter(m => m.role !== 'system');
   await persist();
+  const fed = await feedPet(1 + steps).catch(() => null);
+  if (fed?.evolved) ui.notice(`もちが進化した: ${formatPet(fed.pet).split('\n').slice(-2).join(' ')}`);
   await learnFromConversation(history).catch(() => {});
   ui.statusBar({ model: modelName(), steps, tokens: messagesTokens(messages), contextTokens: cfg.contextTokens });
   return true;
