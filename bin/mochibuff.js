@@ -9,6 +9,7 @@ import { compactHistory } from '../src/context.js';
 import { loadAgents } from '../src/agents.js';
 import { loadCustomCommands, expandCommand } from '../src/commands.js';
 import { McpHub } from '../src/mcp.js';
+import { detectPi, listPiSessions, importPiSession, exportToPi, runPi, PI } from '../src/pi.js';
 import * as ui from '../src/ui.js';
 
 const args = argv.slice(2);
@@ -21,6 +22,7 @@ const yes = flag('--yes') || flag('-y');
 const mock = flag('--mock');
 const resumeId = flagValue('--resume');
 const continueLast = flag('--continue') || flag('-c');
+const fromPi = flag('--from-pi');
 const modelArg = flagValue('--model');
 const prompt = args.filter((a, i) =>
   !a.startsWith('-') && args[i - 1] !== '--resume' && args[i - 1] !== '--model').join(' ');
@@ -35,13 +37,14 @@ Usage:
   mochibuff --resume [id]       resume a saved session (latest if no id)
   mochibuff --continue          resume the latest session
   mochibuff --model <name>      override model for this run
+  mochibuff --from-pi           start from the latest pi session in this dir
   mochibuff --yes <prompt>      skip permission prompts
 
 Config: ~/.config/mochibuff/config.json, .mochibuff.json, or env
   MOCHIBUFF_API_KEY / MOCHIBUFF_BASE_URL / MOCHIBUFF_MODEL`);
   process.exit(0);
 }
-if (flag('--version') || flag('-v')) { console.log('mochibuff 0.2.0'); process.exit(0); }
+if (flag('--version') || flag('-v')) { console.log('mochibuff 0.2.1'); process.exit(0); }
 
 const cfg = await loadConfig({ root });
 if (modelArg) cfg.model = modelArg;
@@ -100,6 +103,11 @@ const HELP = `/help            this list
 /mcp             list MCP servers and tools
 /sessions        list saved sessions
 /todos           show the todo list
+/pi              pi coexistence status (π)
+/pi sessions     list pi sessions for this directory
+/pi import [id]  import a pi session into this conversation
+/pi export       export this session as a pi session file
+/pi <prompt>     delegate one-shot to the pi binary
 /diff            git diff of the workspace
 /init            write a MOCHIBUFF.md project guide
 /exit            quit
@@ -171,6 +179,51 @@ async function handle(line) {
       console.log(await runTool('todo_read', {}, root));
       return true;
     }
+    case '/pi': {
+      const [sub, ...piRest] = rest;
+      if (!sub) {
+        const info = await detectPi(root);
+        const sessions = await listPiSessions(root);
+        console.log(`π ${PI}`);
+        console.log(`pi agent dir: ${info.agentDir} (${info.agentDirExists ? 'found' : 'not found'})`);
+        console.log(`pi binary: ${info.binary || '(not on PATH)'}`);
+        console.log(`project .pi/settings.json: ${info.projectSettings ? 'yes' : 'no'} · AGENTS.md shared: ${info.agentsMd ? 'yes' : 'no'}`);
+        console.log(`pi sessions here: ${sessions.length} — /pi sessions, /pi import, /pi export, /pi <prompt>`);
+        return true;
+      }
+      if (sub === 'sessions') {
+        const sessions = await listPiSessions(root);
+        if (!sessions.length) console.log('(no pi sessions for this directory)');
+        for (const s of sessions.slice(0, 20)) {
+          console.log(`${s.id}  ${s.timestamp?.slice(0, 16) || ''}  ${s.turns} turns  ${s.title}`);
+        }
+        return true;
+      }
+      if (sub === 'import') {
+        const imported = await importPiSession(root, piRest[0]);
+        if (!imported) { console.log('no matching pi session'); return true; }
+        history = imported.messages;
+        await persist();
+        console.log(`imported pi session ${imported.id} (${history.length} messages)`);
+        return true;
+      }
+      if (sub === 'export') {
+        const { file, id } = await exportToPi(root, history);
+        console.log(`exported to pi session ${id}\n${file}\nresume with: pi --session ${file}`);
+        return true;
+      }
+      const info = await detectPi(root);
+      if (!info.binary) { console.log('pi binary not on PATH — install @earendil-works/pi-coding-agent to delegate'); return true; }
+      ui.notice(`delegating to pi: ${argText}`);
+      try {
+        const answer = await runPi(argText, { root, binary: info.binary });
+        console.log(answer);
+        history.push({ role: 'user', content: `[delegated to pi] ${argText}` },
+          { role: 'assistant', content: answer });
+        await persist();
+      } catch (e) { console.log('pi failed: ' + e.message); }
+      return true;
+    }
     case '/diff':
       try { console.log(execSync('git diff', { cwd: root }).toString() || '(no diff)'); }
       catch { console.log('git diff failed (not a git repo?)'); }
@@ -222,6 +275,13 @@ async function handle(line) {
   return true;
 }
 
+if (fromPi && !history.length) {
+  const imported = await importPiSession(root);
+  if (imported) {
+    history = imported.messages;
+    console.log(ui.dim(`imported pi session ${imported.id} (${history.length} messages)`));
+  } else console.log(ui.dim('no pi session found for this directory'));
+}
 ui.banner({ model: modelName(), cwd: root });
 try {
   if (prompt) await handle(prompt);
