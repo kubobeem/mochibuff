@@ -79,6 +79,8 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
   procedures the agent saves and reuses.
 - **pi coexistence** (see below).
 - **Strange features** (see below). They work. Do not ask why.
+- **Performance features** (see below): repo map, BM25 search,
+  self-verification, routing, caches, parallel tools, eval.
 - **Usage & cost**: `/cost` reports tokens; add a `prices` table
   (`{ "model": [inputPer1M, outputPer1M] }`) to config for a $ estimate.
 
@@ -179,6 +181,42 @@ index is injected into the prompt; bodies load on demand via
 something non-obvious, or you do: `/learn <name>` turns the last
 exchange into a skill. `mochibuff skills` lists/searches them.
 
+## Performance features
+
+Ways to make the same model smarter, faster and cheaper:
+
+- **Repo map** (aider-style): files + top symbols, ranked and capped,
+  auto-injected into the system prompt (`repoMap`, `/map`,
+  `mochibuff map`).
+- **BM25 code search**: local relevance index (latin + CJK bigrams,
+  identifier splitting). `search_code` tool, `/search`, `mochibuff
+  search`, and relevant-file excerpts auto-attached per prompt
+  (`autoContext`).
+- **Self-verification**: edited files are syntax-checked immediately
+  (`node --check` / `py_compile` / JSON); failures are handed back to
+  the model to fix in the next step. `--verify test` also runs the
+  detected test/lint/build commands after edits. `mochibuff verify`
+  runs them standalone.
+- **Plan mode**: `--plan "<task>"` or `/plan <task>` separates
+  plan (read-only, becomes a todo checklist) → execute → review
+  (read-only).
+- **Model routing**: set `"models": {"cheap": "...", "strong": "..."}`
+  and tasks are classified by difficulty; easy goes cheap, hard goes
+  strong, API errors fall back to the other tier.
+- **Caches**: read-only tool results cached in memory (invalidated by
+  any edit); identical non-streaming API requests cached on disk
+  (`cacheTtlMs`).
+- **Parallel tools**: read-only calls and sub-agent delegations in one
+  step run concurrently; mutating calls stay sequential and ordered.
+- **Compression**: old tool results are pruned head+tail every step;
+  compaction summaries are importance-scored (errors, decisions, file
+  paths survive) when no model summary is available.
+- **Eval**: `mochibuff eval [--mock]` runs built-in tasks through the
+  real agent loop in temp workspaces and reports measured success
+  rate, not vibes.
+- **Cost/speed**: `/cost` shows per-model requests/tokens, API time,
+  output tok/s, cache hits and $ estimate.
+
 ## Strange features
 
 Things that live in the workspace alongside the memory and skills.
@@ -254,6 +292,7 @@ other instead of starting over. Also π.
 | `/pi ...` | pi coexistence: status / sessions / import / export / delegate |
 | `/omikuji` `/calendar` `/haiku` | fortune / calendar / 5-7-5 |
 | `/pet` `/pomo` `/dream` `/nag` | see Strange features |
+| `/map` `/search <q>` `/plan <task>` | repo map / BM25 search / plan mode |
 | `/memory` `/remember <text>` | persistent memory |
 | `/skills` `/learn <name>` | saved procedures; save last exchange as one |
 | `/diff` | `git diff` of the workspace |
@@ -264,7 +303,7 @@ other instead of starting over. Also π.
 
 `read_file` (line offset/limit), `write_file`, `edit_file` (exact replace,
 ambiguity-checked), `list_files`, `glob`, `grep`, `bash`, `todo_write`,
-`todo_read`, `web_fetch`, `delete_file` (buries in the graveyard, see
+`todo_read`, `web_fetch`, `search_code` (BM25), `delete_file` (buries in the graveyard, see
 Strange features), `memory_search`, `memory_write`, `skill_read`,
 `skill_save`, `task` (sub-agents), plus any MCP tools.
 Mutating tools (`write_file`, `edit_file`, `bash`, `delete_file`, MCP) show a diff / command
@@ -290,6 +329,12 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "heartbeatMs": 1800000,
   "dreamMs": 86400000,
   "nagMs": 0,
+  "repoMap": true,
+  "autoContext": true,
+  "verify": "syntax",
+  "cacheTtlMs": 86400000,
+  "models": { "cheap": "gpt-4o-mini", "strong": "gpt-4o" },
+  "routing": true,
   "notifyWebhook": "",
   "mcpServers": {
     "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
@@ -322,6 +367,7 @@ src/cron.js        schedule parsing (cron expr + "daily 07:00" phrases)
 src/memory.js      MEMORY.md, daily notes, heartbeat checklist, extraction
 src/skills.js      SKILL.md loading, index, save (self-improvement)
 src/queue.js       persistent task queue with retry/backoff
+src/perf.js        repo map, BM25 search, verify, caches, routing, eval
 src/weird.js       strange features (omikuji, pet, graveyard, capsules,
                    pomodoro, soul/mood, dreaming, nagging, letters)
 examples/          systemd unit, Termux:Boot script, HEARTBEAT.md sample
@@ -332,10 +378,10 @@ src/ui.js          opencode-style ANSI UI
 ## Tests
 
 ```bash
-npm test   # node --test, 48 tests: mock E2E, tools, diff, context,
+npm test   # node --test, 58 tests: mock E2E, tools, diff, context,
            # sessions, config, agents/commands, sub-agents, MCP, streaming, pi,
            # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox,
-           # strange features
+           # strange + performance features
 ```
 
 ## License
