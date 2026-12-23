@@ -9,6 +9,9 @@ import { remember, searchMemory } from './memory.js';
 import { loadSkills, saveSkill } from './skills.js';
 import { buryFile } from './weird.js';
 import { searchCode } from './perf.js';
+import { safePath } from './safepath.js';
+
+export { safePath };
 
 export { diffPreview };
 const execAsync = promisify(exec);
@@ -53,12 +56,6 @@ export const MUTATING = new Set(['write_file', 'edit_file', 'bash', 'delete_file
 export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read', 'search_code']);
 
 const SKIP = new Set(['.git', 'node_modules', '.mochibuff']);
-export const safePath = (root, p) => {
-  const r = path.resolve(root, p || '.');
-  if (r !== root && !r.startsWith(root + path.sep)) throw new Error('path escapes workspace: ' + p);
-  return r;
-};
-
 async function walk(root, dir, depth, out, cap = 2000) {
   if (depth > 8 || out.length > cap) return;
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
