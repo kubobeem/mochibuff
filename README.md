@@ -17,7 +17,7 @@ Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/Codebuf
 - **BYOK / any endpoint**: OpenAI, OpenRouter, DeepSeek, local llama.cpp / Ollama OpenAI-compat servers, or any provider that speaks `/v1/chat/completions` with tool calling.
 - **Claude Code-like operation**: REPL with slash commands, streaming replies, tool-call display (`⏺ read_file(...)`), unified-diff preview before edits, permission prompts for anything that mutates your workspace, todo lists, sub-agents, MCP, session resume.
 - **Zero dependencies**: plain Node.js ≥ 18. `npm install` installs nothing. Runs in Termux on Android.
-- **Small enough to read**: ~2,600 lines of source, no build step.
+- **Small enough to read**: ~3,600 lines of source, no build step.
 
 ## Quick start
 
@@ -119,12 +119,85 @@ on POSTs before exposing it anywhere.
 
 ```text
 GET  /            dashboard: status, queue, recent tasks (static HTML)
+GET  /ui          control UI: chat, config, logs (see below)
 GET  /status      same, as JSON (also written to status.json)
+GET  /api/config  effective config, secrets redacted (token required)
+GET  /api/logs    last 200 daemon log lines (token required)
+GET  /api/tasks   recent queue tasks (token required)
+POST /api/chat    {"text": "...", "profile": "work"}  synchronous chat
 POST /message     {"text": "..."}   enqueue a task for the agent
 POST /webhook     any JSON          generic webhook -> task prompt
 POST /tasks       {"prompt": "..."} enqueue
 POST /heartbeat   run the heartbeat checklist now
+POST /channels/<telegram|discord|slack|line>   channel webhooks
 ```
+
+### Control UI
+
+Open `http://127.0.0.1:18790/ui` for a single-page control panel:
+chat with the agent (optionally as a named profile), view status and
+the effective config (secrets redacted), and read daemon logs. It is
+one static page with no external assets; if `gateway.token` is set it
+asks for the token once and sends it as a bearer header.
+
+### Channels (Telegram / Discord / Slack / LINE)
+
+Configure a channel and the daemon becomes reachable from chat apps.
+Inbound messages run through the agent (routed to a profile, see
+below) and the answer is sent back to the same chat.
+
+```jsonc
+"channels": {
+  "telegram": { "token": "123:abc", "allowFrom": ["12345"] },
+  "discord":  { "webhookUrl": "https://discord.com/api/webhooks/..." },
+  "slack":    { "webhookUrl": "https://hooks.slack.com/services/..." },
+  "line":     { "channelAccessToken": "...", "channelSecret": "..." }
+}
+```
+
+Tokens can also come from env (`TELEGRAM_BOT_TOKEN`,
+`DISCORD_WEBHOOK_URL`, `SLACK_WEBHOOK_URL`,
+`LINE_CHANNEL_ACCESS_TOKEN`, ...). Unconfigured channels are inert.
+`allowFrom` restricts which sender ids may talk to the agent.
+
+- **Telegram**: Bot API long-polling in the daemon + `sendMessage`
+  replies. No public URL needed.
+- **Discord / Slack**: send via incoming webhook (or bot token +
+  channel id); receive by pointing the platform's webhook / Events
+  API at `POST /channels/discord` resp. `/channels/slack` (Slack
+  `url_verification` is answered automatically). Discord's bot
+  gateway needs a WebSocket client; on Node < 22 that path is
+  unavailable and the webhook path is the supported one.
+- **LINE**: Messaging API push/reply; receive at
+  `POST /channels/line`, with `x-line-signature` HMAC verification
+  when `channelSecret` is set.
+
+`mochibuff channels` shows what is configured;
+`mochibuff channels send telegram <chatId> "hi"` sends one message.
+
+### Agent profiles (multi-agent separation)
+
+Named profiles isolate workspace, sessions, model and tool
+permissions per sender or purpose — a read-only guest profile for a
+Discord channel, a full-access work profile for your own Telegram:
+
+```jsonc
+"profiles": {
+  "work":  { "model": "gpt-4o", "autoApprove": false },
+  "guest": { "readOnly": true, "denyTools": ["web_fetch"] }
+},
+"routes": [
+  { "channel": "telegram", "sender": "12345", "profile": "work" },
+  { "channel": "discord", "profile": "guest" }
+]
+```
+
+Each profile gets its own `MOCHIBUFF_HOME` (sessions/queue/cron) and
+workspace (memory/skills/inbox) under `profiles/<name>/`, unless
+`home`/`workspace`/`root` are set explicitly. `tools` is an allowlist,
+`denyTools` a denylist, `readOnly` strips every mutating tool.
+Use one directly with `mochibuff --profile work`;
+`mochibuff profiles` lists profiles and routes.
 
 ### Heartbeat
 
@@ -224,6 +297,68 @@ Ways to make the same model smarter, faster and cheaper:
 - **Cost/speed**: `/cost` shows per-model requests/tokens, API time,
   output tok/s, cache hits and $ estimate.
 
+## Browser, vision, search
+
+- **Browser control (CDP)**: attach to a Chrome started with
+  `--remote-debugging-port=9222` (or set `browser.cdpUrl`). Tools:
+  `browser_navigate`, `browser_text`, `browser_evaluate`,
+  `browser_screenshot`. Needs a global WebSocket (Node >= 22); on
+  older runtimes the tools report that clearly instead of crashing.
+  `mochibuff browser` checks the connection.
+- **Vision**: `describe_image` tool and
+  `mochibuff --image shot.png "what is broken here?"` send an image
+  (local file as data URL, or remote URL) in OpenAI-compatible
+  `image_url` form. Screenshot -> `describe_image` is the intended loop.
+- **Web search**: `web_search` tool. Brave Search API when
+  `search.braveApiKey` / `BRAVE_API_KEY` is set, otherwise
+  DuckDuckGo's HTML endpoint.
+
+## Isolated / remote execution
+
+The `bash` tool can run somewhere other than your workspace:
+
+```jsonc
+"sandbox": { "mode": "docker", "image": "node:22-slim", "network": false,
+             "memory": "512m", "cpus": "1" }
+// or: { "mode": "podman", ... }
+// or: { "mode": "ssh", "host": "myhost", "remoteDir": "~/work" }
+```
+
+Docker/Podman mount the workspace at `/workspace` with networking off
+unless enabled. SSH uses your existing keys/config; mochibuff never
+handles key material. If the configured runtime is missing, the tool
+refuses rather than silently running locally. `mochibuff sandbox`
+shows the active backend.
+
+## Hybrid memory search
+
+`memory_search` ranks MEMORY.md + daily notes by BM25 fused with
+vector similarity (reciprocal rank fusion). Embeddings come from an
+OpenAI-compatible `/embeddings` endpoint when `embeddings.model` is
+configured; otherwise a local feature-hashing embedding keeps it
+working offline and in Termux.
+
+## Plugins and skill hub
+
+Plugins are plain JS modules in `~/.config/mochibuff/plugins/*.js` or
+`.mochibuff/plugins/*.js` exporting `{ name, tools, commands }`.
+Plugin tools appear to the model as `plugin__<name>__<tool>`
+(permission-gated when marked `mutating`), plugin commands become
+slash commands. `mochibuff plugins` lists them.
+
+Install skills from git:
+
+```bash
+mochibuff skills install https://github.com/someone/their-skills
+```
+
+The source URL and commit are recorded in `.source.json` next to each
+installed skill, so provenance is always checkable. Before installing,
+skill files are scanned for known malicious-skill patterns
+(install-time script execution, `doctor.mjs`, surge.sh hosts,
+`curl | sh`, encoded payloads, bundled executables); suspicious
+skills are refused unless you review them and re-run with `--yes`.
+
 ## pi session interop
 
 mochibuff and [pi](https://github.com/earendil-works/pi-mono) can share a
@@ -273,8 +408,10 @@ starting over.
 `read_file` (line offset/limit), `write_file`, `edit_file` (exact replace,
 ambiguity-checked), `list_files`, `glob`, `grep`, `bash`, `todo_write`,
 `todo_read`, `web_fetch`, `search_code` (BM25), `delete_file` (recoverable delete),
-`memory_search`, `memory_write`, `skill_read`,
-`skill_save`, `task` (sub-agents), plus any MCP tools.
+`memory_search` (hybrid BM25+vector), `memory_write`, `skill_read`,
+`skill_save`, `web_search`, `browser_navigate`, `browser_text`,
+`browser_evaluate`, `browser_screenshot`, `describe_image`,
+`task` (sub-agents), plus any MCP and plugin tools.
 Mutating tools (`write_file`, `edit_file`, `bash`, `delete_file`, MCP) show a diff / command
 and ask `Allow? [y/N/always]` first, unless `--yes`. Paths are jailed to the
 workspace.
@@ -303,6 +440,13 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "models": { "cheap": "gpt-4o-mini", "strong": "gpt-4o" },
   "routing": true,
   "notifyWebhook": "",
+  "channels": { "telegram": { "token": "", "allowFrom": [] } },
+  "profiles": { "guest": { "readOnly": true } },
+  "routes": [{ "channel": "discord", "profile": "guest" }],
+  "sandbox": { "mode": "local" },
+  "browser": { "cdpUrl": "http://127.0.0.1:9222" },
+  "search": { "braveApiKey": "" },
+  "embeddings": { "model": "" },
   "mcpServers": {
     "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
   }
@@ -335,6 +479,13 @@ src/memory.js      MEMORY.md, daily notes, heartbeat checklist, extraction
 src/skills.js      SKILL.md loading, index, save (self-improvement)
 src/queue.js       persistent task queue with retry/backoff
 src/perf.js        repo map, BM25 search, verify, caches, routing, eval
+src/channels.js    Telegram/Discord/Slack/LINE adapters
+src/profiles.js    agent profiles: isolation + sender routing
+src/browser.js     CDP browser control, vision, web search
+src/sandbox.js     docker/podman/ssh execution backends
+src/hybrid.js      BM25 + embedding hybrid memory search
+src/plugins.js     plugin loading, skill hub install + safety scan
+src/controlui.js   gateway control UI page
 examples/          systemd unit, Termux:Boot script, HEARTBEAT.md sample
 src/diff.js        unified diff (LCS, hunks)
 src/ui.js          opencode-style ANSI UI
@@ -343,10 +494,11 @@ src/ui.js          opencode-style ANSI UI
 ## Tests
 
 ```bash
-npm test   # node --test, 58 tests: mock E2E, tools, diff, context,
+npm test   # node --test, 71 tests: mock E2E, tools, diff, context,
            # sessions, config, agents/commands, sub-agents, MCP, streaming, pi,
            # cron, memory, skills, queue, gateway HTTP/heartbeat/inbox,
-           # performance features
+           # performance features, channels, profiles, browser/search,
+           # sandbox, hybrid memory, plugins/skill hub, control UI
 ```
 
 ## License
