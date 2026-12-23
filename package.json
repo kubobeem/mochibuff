@@ -2,7 +2,7 @@
   "bin": {
     "mochibuff": "bin/mochibuff.js"
   },
-  "description": "A tiny Claude Code-style terminal coding agent for any OpenAI-compatible API. Sub-agents, MCP, sessions, streaming, plus a resident gateway daemon with heartbeat, cron, memory and skills. Inspired by Codebuff/Freebuff, rebuilt dependency-free.",
+  "description": "A tiny Claude Code-style terminal coding agent for any OpenAI-compatible API. Sub-agents, MCP, sessions, streaming, plus a resident gateway daemon with heartbeat, cron, memory, skills, chat channels (Telegram/Discord/Slack/LINE), agent profiles and a control UI. Inspired by Codebuff/Freebuff, rebuilt dependency-free.",
   "engines": {
     "node": ">=18"
   },
@@ -19,7 +19,17 @@
     "cron",
     "memory",
     "skills",
-    "termux"
+    "termux",
+    "telegram",
+    "discord",
+    "slack",
+    "line",
+    "channels",
+    "profiles",
+    "sandbox",
+    "browser",
+    "vision",
+    "plugins"
   ],
   "license": "Apache-2.0",
   "name": "mochibuff",
@@ -29,5 +39,5 @@
     "test": "node --test"
   },
   "type": "module",
-  "version": "0.5.0"
+  "version": "0.6.0"
 }
