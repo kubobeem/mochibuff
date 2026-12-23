@@ -139,12 +139,12 @@ if (SUBCOMMANDS.includes(args[0])) {
         process.exit(2);
       }
       const job = await addCronJob({ schedule, prompt: promptParts.join(' ') });
-      console.log(`cron ${job.id}: ${job.schedule.label} -> next ${job.nextRun}\n  ${job.prompt}`);
+      console.log(`cron ${job.id}: ${job.schedule.label} -> next ${new Date(job.nextRun).toLocaleString()}\n  ${job.prompt}`);
     } else if (action === 'list' || !action) {
       const jobs = await loadCronJobs();
       if (!jobs.length) console.log('(no cron jobs — mochibuff cron add "daily 07:00" "...")');
       for (const j of jobs) {
-        console.log(`${j.id}  ${j.schedule.label}  next ${j.nextRun}  runs ${j.runs}  ${j.prompt}`);
+        console.log(`${j.id}  ${j.schedule.label}  next ${new Date(j.nextRun).toLocaleString()}  runs ${j.runs}  ${j.prompt}`);
       }
     } else if (action === 'remove' || action === 'rm') {
       console.log(await removeCronJob(rest[0] || '') ? 'removed' : 'no such job');
@@ -403,7 +403,7 @@ async function handle(line) {
       return true;
     }
     case '/diff':
-      try { console.log(execSync('git diff', { cwd: root }).toString() || '(no diff)'); }
+      try { console.log(execSync('git diff', { cwd: root, ...(env.SHELL ? { shell: env.SHELL } : {}) }).toString() || '(no diff)'); }
       catch { console.log('git diff failed (not a git repo?)'); }
       return true;
     case '/init':

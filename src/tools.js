@@ -10,6 +10,8 @@ import { loadSkills, saveSkill } from './skills.js';
 
 export { diffPreview };
 const execAsync = promisify(exec);
+// Termux has no /bin/sh (it lives under $PREFIX); honour $SHELL there.
+const shellOpt = process.env.SHELL ? { shell: process.env.SHELL } : {};
 
 const fn = (name, description, properties, required = []) => ({
   type: 'function',
@@ -134,12 +136,12 @@ export async function runTool(name, args, root, ctx = {}) {
       case 'grep': {
         const dir = safePath(root, args.dir || '.');
         const cmd = `(command -v rg >/dev/null && rg -n --max-count 5 ${JSON.stringify(args.pattern)} ${JSON.stringify(dir)} || grep -rn ${JSON.stringify(args.pattern)} ${JSON.stringify(dir)}) | head -100`;
-        const { stdout } = await execAsync(cmd, { timeout: 30000 });
+        const { stdout } = await execAsync(cmd, { timeout: 30000, ...shellOpt });
         return stdout || '(no matches)';
       }
       case 'bash': {
         const { stdout, stderr } = await execAsync(args.command,
-          { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024 });
+          { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024, ...shellOpt });
         return (stdout + stderr).slice(0, 20000) || '(no output)';
       }
       case 'todo_write': {
