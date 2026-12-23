@@ -26,6 +26,12 @@ import {
   buildRepoMap, searchCode, relevantContext, runVerify, detectVerifyCommands,
   ResponseCache, cachedClient, RouterClient, runEval, formatEval,
 } from '../src/perf.js';
+import { enabledChannels, sendChannelMessage, channelConfig } from '../src/channels.js';
+import { listProfiles, getProfile, profileConfig, profileAllowedTools, profileDenyTools } from '../src/profiles.js';
+import { loadPlugins, pluginToolSchemas, pluginMutatingNames, installSkillsFromGit, scanSkillText } from '../src/plugins.js';
+import { sandboxStatus } from '../src/sandbox.js';
+import { listBrowserTargets } from '../src/browser.js';
+import { toolSchemas } from '../src/tools.js';
 
 const args = argv.slice(2);
 const flag = name => args.includes(name);
@@ -41,8 +47,10 @@ const fromPi = flag('--from-pi');
 const modelArg = flagValue('--model');
 const verifyArg = flagValue('--verify'); // off|syntax|test
 const planMode = flag('--plan');
+const profileArg = flagValue('--profile');
+const imageArg = flagValue('--image');
 const prompt = args.filter((a, i) =>
-  !a.startsWith('-') && !['--resume', '--model', '--verify'].includes(args[i - 1])).join(' ');
+  !a.startsWith('-') && !['--resume', '--model', '--verify', '--profile', '--image'].includes(args[i - 1])).join(' ');
 const root = cwd();
 
 if (flag('--help') || flag('-h')) {
@@ -68,12 +76,23 @@ Usage:
   mochibuff eval [--mock]       measured success rate on built-in tasks
   mochibuff --plan "<task>"     plan -> execute -> review separation
   mochibuff --verify test|syntax|off   self-check after edits (default syntax)
+  mochibuff --profile <name>    run as a named agent profile (isolated
+                                workspace/session/model/tool permissions)
+  mochibuff --image <file|url> "<question>"   vision question
+  mochibuff channels            list configured channels (telegram/
+                                discord/slack/line); send <ch> <target> <text>
+  mochibuff profiles            list agent profiles and routes
+  mochibuff plugins             list loaded plugins
+  mochibuff skills install <git-url> [--yes]   install skills from git
+                                (suspicious skills refused without --yes)
+  mochibuff sandbox             show execution backend (local/docker/ssh)
+  mochibuff browser             check Chrome DevTools Protocol connection
 
 Config: ~/.config/mochibuff/config.json, .mochibuff.json, or env
   MOCHIBUFF_API_KEY / MOCHIBUFF_BASE_URL / MOCHIBUFF_MODEL`);
   process.exit(0);
 }
-if (flag('--version') || flag('-v')) { console.log('mochibuff 0.5.0'); process.exit(0); }
+if (flag('--version') || flag('-v')) { console.log('mochibuff 0.6.0'); process.exit(0); }
 
 
 // Client construction: optional cheap/strong routing with fallback,
@@ -92,7 +111,7 @@ function buildClient(c) {
 // ---- resident-agent subcommands (daemon / cron / memory / skills / queue)
 const SUBCOMMANDS = ['daemon', 'gateway', 'cron', 'memory', 'skills', 'queue', 'heartbeat',
   'omikuji', 'calendar', 'haiku', 'pet', 'grave', 'capsule', 'pomo', 'dream', 'nag', 'letter',
-  'map', 'search', 'verify', 'eval'];
+  'map', 'search', 'verify', 'eval', 'channels', 'profiles', 'plugins', 'sandbox', 'browser'];
 if (SUBCOMMANDS.includes(args[0])) {
   const [sub, action, ...rest] = args;
   const subCfg = await loadConfig({ root });
@@ -107,22 +126,33 @@ if (SUBCOMMANDS.includes(args[0])) {
   };
   // One agent run for daemon/heartbeat work: memory + skills injected,
   // mutating tools only with --yes or gateway.autoApprove in config.
-  const runTask = async (taskPrompt, source) => {
-    const [instructions, agents, memory, skills] = await Promise.all([
-      loadInstructions(root), loadAgents(root), loadMemory(), loadSkills(root)]);
+  const runTask = async (taskPrompt, source, meta = {}) => {
+    const pc = profileConfig(subCfg, meta.profile || profileArg || 'default');
+    const taskRoot = pc.root || root;
+    const taskCfg = { ...subCfg, model: pc.model, baseUrl: pc.baseUrl };
+    const [instructions, agents, memory, skills, pluginLoad] = await Promise.all([
+      loadInstructions(taskRoot), loadAgents(taskRoot), loadMemory(pc.env),
+      loadSkills(taskRoot, pc.env), loadPlugins(taskRoot, pc.env)]);
     const mcpHub = await new McpHub(subCfg.mcpServers).start();
     try {
-      const auto = yes || subCfg.gateway?.autoApprove;
-      const repoMap = subCfg.repoMap ? (await buildRepoMap(root).catch(() => null))?.text : '';
-      const relevant = subCfg.autoContext ? await relevantContext(root, taskPrompt).catch(() => '') : '';
+      const auto = yes || pc.autoApprove;
+      const repoMap = subCfg.repoMap ? (await buildRepoMap(taskRoot).catch(() => null))?.text : '';
+      const relevant = subCfg.autoContext ? await relevantContext(taskRoot, taskPrompt).catch(() => '') : '';
+      const client = mock ? new MockClient() : buildClient(taskCfg);
+      if (!mock && !taskCfg.apiKey) throw new Error('No API key. Set MOCHIBUFF_API_KEY or run with --mock.');
       const { answer, messages } = await runAgent({
-        client: makeSubClient(), root, prompt: taskPrompt,
+        client, root: taskRoot, prompt: taskPrompt,
         confirm: async () => !!auto,
-        instructions: [instructions, await loadSoul(root), await moodHint(), memory, skillIndex(skills), repoMap, relevant].filter(Boolean).join('\n\n'),
+        instructions: [instructions, pc.system, await loadSoul(taskRoot), await moodHint(pc.env), memory, skillIndex(skills), repoMap, relevant].filter(Boolean).join('\n\n'),
         agents, mcp: mcpHub, maxSteps: subCfg.maxSteps, contextTokens: subCfg.contextTokens,
         verify: verifyArg || subCfg.verify,
+        cfg: taskCfg, env: pc.env, plugins: pluginLoad.plugins,
+        pluginSchemas: pluginToolSchemas(pluginLoad.plugins),
+        pluginMutating: pluginMutatingNames(pluginLoad.plugins),
+        allowedTools: profileAllowedTools(pc.profile, toolSchemas.map(t => t.function.name)),
+        denyTools: profileDenyTools(pc.profile),
       });
-      await learnFromConversation(messages).catch(() => {});
+      await learnFromConversation(messages, pc.env).catch(() => {});
       return answer;
     } finally { mcpHub.stop(); }
   };
@@ -199,6 +229,21 @@ if (SUBCOMMANDS.includes(args[0])) {
       console.log(await loadMemory() || '(memory empty)');
     }
   } else if (sub === 'skills') {
+    if (action === 'install') {
+      const url = rest.find(a => !a.startsWith('-'));
+      if (!url) { console.error('usage: mochibuff skills install <git-url> [--yes]'); process.exit(2); }
+      const result = await installSkillsFromGit(url, { yes: flag('--yes') || yes });
+      for (const s of result.installed) {
+        console.log(`installed skill ${s.name} -> ${s.dir}` +
+          (s.findings.length ? ` (findings accepted: ${s.findings.join('; ')})` : ''));
+      }
+      for (const r of result.refused) {
+        console.log(`REFUSED skill ${r.name}: ${r.findings.join('; ')}`);
+        console.log('  review the source, then re-run with --yes to install anyway');
+      }
+      if (result.refused.length) process.exitCode = 1;
+      process.exit(process.exitCode || 0);
+    }
     const skills = await loadSkills(root);
     if (action === 'show') {
       const hit = skills.find(s => s.name === rest[0]);
@@ -326,20 +371,78 @@ if (SUBCOMMANDS.includes(args[0])) {
     });
     console.log(formatEval(report));
     process.exitCode = report.rate === 1 ? 0 : 1;
+  } else if (sub === 'channels') {
+    if (action === 'send') {
+      const [name, target, ...text] = rest;
+      await sendChannelMessage(name, subCfg, target, text.join(' '));
+      console.log(`sent via ${name} to ${target}`);
+    } else {
+      const enabled = enabledChannels(subCfg);
+      const all = channelConfig(subCfg);
+      for (const name of Object.keys(all)) {
+        console.log(`${name}: ${enabled.includes(name) ? 'configured' : 'not configured'}` +
+          (all[name].allowFrom?.length ? ` (allowFrom: ${all[name].allowFrom.join(',')})` : ''));
+      }
+      console.log('receive: telegram long-polls in the daemon; discord/slack/line POST to /channels/<name>');
+    }
+  } else if (sub === 'profiles') {
+    const list = listProfiles(subCfg);
+    console.log(`default (workspace: shared, model: ${subCfg.model})`);
+    for (const p of list) {
+      console.log(`${p.name}: model ${p.model || subCfg.model}` +
+        `${p.workspace ? ', workspace ' + p.workspace : ''}` +
+        `${p.readOnly ? ', read-only' : ''}` +
+        `${p.tools ? ', tools ' + p.tools.join('/') : ''}` +
+        `${p.denyTools ? ', deny ' + p.denyTools.join('/') : ''}`);
+    }
+    for (const r of subCfg.routes || []) {
+      console.log(`route: ${r.channel}${r.sender ? '/' + r.sender : ''} -> ${r.profile}`);
+    }
+  } else if (sub === 'plugins') {
+    const { plugins, errors } = await loadPlugins(root);
+    if (!plugins.length) console.log('(no plugins — drop .js files in ~/.config/mochibuff/plugins/ or .mochibuff/plugins/)');
+    for (const p of plugins) {
+      console.log(`${p.name} (${p.source}) — ${p.description} ` +
+        `[tools: ${p.tools.map(t => t.name).join(',') || '-'}; commands: ${Object.keys(p.commands).join(',') || '-'}]`);
+    }
+    for (const e of errors) console.log(`error loading ${e.file}: ${e.error}`);
+  } else if (sub === 'sandbox') {
+    const st = await sandboxStatus(subCfg);
+    console.log(`mode: ${st.mode}\navailable: ${st.available}\n${st.detail}`);
+  } else if (sub === 'browser') {
+    try {
+      const targets = await listBrowserTargets(subCfg);
+      console.log(`CDP ok: ${targets.length} page target(s)`);
+      for (const t of targets) console.log(`- ${t.title || '(untitled)'} ${t.url}`);
+    } catch (e) {
+      console.log('CDP unavailable: ' + e.message);
+      console.log('start Chrome with --remote-debugging-port=9222, or set browser.cdpUrl');
+      process.exitCode = 1;
+    }
   }
   process.exit(process.exitCode || 0);
 }
 
 const cfg = await loadConfig({ root });
 if (modelArg) cfg.model = modelArg;
+const pcMain = profileConfig(cfg, profileArg || 'default');
+if (profileArg && !getProfile(cfg, profileArg)) {
+  console.error(`no such profile: ${profileArg} (see: mochibuff profiles)`);
+  process.exit(2);
+}
+if (pcMain.model) cfg.model = modelArg || pcMain.model;
+if (pcMain.baseUrl) cfg.baseUrl = pcMain.baseUrl;
+const mainEnv = pcMain.env;
+const mainRoot = pcMain.root || root;
+const pluginLoad = await loadPlugins(mainRoot, mainEnv).catch(() => ({ plugins: [], errors: [] }));
 const [projectInstructions, memoryText, skills] = await Promise.all([
-  loadInstructions(root), loadMemory().catch(() => ''), loadSkills(root).catch(() => [])]);
+  loadInstructions(mainRoot), loadMemory(mainEnv).catch(() => ''), loadSkills(mainRoot, mainEnv).catch(() => [])]);
 const repoMapText = cfg.repoMap
-  ? (await buildRepoMap(root).catch(() => null))?.text || '' : '';
+  ? (await buildRepoMap(mainRoot).catch(() => null))?.text || '' : '';
 const instructions = [projectInstructions, await loadSoul(root), await moodHint(),
   memoryText, skillIndex(skills), repoMapText].filter(Boolean).join('\n\n');
-const agents = await loadAgents(root);
-const customCommands = await loadCustomCommands(root);
+const agents = await loadAgents(mainRoot);
+const customCommands = await loadCustomCommands(mainRoot);
 const mcp = await new McpHub(cfg.mcpServers).start();
 const usage = new Usage();
 
@@ -593,13 +696,22 @@ async function handle(line) {
     case '/init':
       line = 'Inspect this repo and write a concise MOCHIBUFF.md describing structure, build and test commands.';
       break;
-    default:
+    default: {
+      const pluginCmd = cmd.startsWith('/')
+        ? pluginLoad.plugins.find(p => p.commands[cmd.slice(1)]) : null;
+      if (pluginCmd) {
+        const out = await pluginCmd.commands[cmd.slice(1)](argText,
+          { root: mainRoot, env: mainEnv, cfg });
+        if (out) console.log(out);
+        return true;
+      }
       if (cmd.startsWith('/') && customCommands[cmd.slice(1)]) {
         line = expandCommand(customCommands[cmd.slice(1)], argText);
       } else if (cmd.startsWith('/')) {
         console.log(`unknown command ${cmd} — /help lists commands`);
         return true;
       }
+    }
   }
 
   ui.userEcho(line);
@@ -625,13 +737,18 @@ async function handle(line) {
   };
   let messages;
   try {
-    const relevant = cfg.autoContext ? await relevantContext(root, line).catch(() => '') : '';
+    const relevant = cfg.autoContext ? await relevantContext(mainRoot, line).catch(() => '') : '';
     ({ messages } = await runAgent({
-      client: makeClient(), root, prompt: line, history, confirm, log,
-      instructions: [instructions, relevant].filter(Boolean).join('\n\n'),
+      client: makeClient(), root: mainRoot, prompt: line, history, confirm, log,
+      instructions: [instructions, pcMain.system, relevant].filter(Boolean).join('\n\n'),
       agents, mcp, usage,
       maxSteps: cfg.maxSteps, contextTokens: cfg.contextTokens,
       verify: verifyArg || cfg.verify,
+      cfg, env: mainEnv, plugins: pluginLoad.plugins,
+      pluginSchemas: pluginToolSchemas(pluginLoad.plugins),
+      pluginMutating: pluginMutatingNames(pluginLoad.plugins),
+      allowedTools: profileAllowedTools(pcMain.profile, toolSchemas.map(t => t.function.name)),
+      denyTools: profileDenyTools(pcMain.profile),
     }));
   } finally { spin.stop(); }
   history = messages.filter(m => m.role !== 'system');
@@ -688,7 +805,12 @@ if (fromPi && !history.length) {
     console.log(ui.dim(`imported pi session ${imported.id} (${history.length} messages)`));
   } else console.log(ui.dim('no pi session found for this directory'));
 }
-ui.banner({ model: modelName(), cwd: root });
+if (imageArg) {
+  const { describeImage } = await import('../src/browser.js');
+  console.log(await describeImage(makeClient(), imageArg, prompt || 'Describe this image.', mainRoot));
+  mcp.stop(); rl.close(); process.exit(0);
+}
+ui.banner({ model: modelName(), cwd: mainRoot });
 try {
   if (planMode && prompt) await runPlanned(prompt);
   else if (prompt) await handle(prompt);
