@@ -73,8 +73,30 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
   `~/.config/mochibuff/commands/*.md` (user); `$ARGUMENTS` is substituted.
 - **Todos**: the agent maintains `.mochibuff/todos.json` via
   `todo_write` / `todo_read`; `/todos` shows it.
+- **pi coexistence** (see below).
 - **Usage & cost**: `/cost` reports tokens; add a `prices` table
   (`{ "model": [inputPer1M, outputPer1M] }`) to config for a $ estimate.
+
+## pi coexistence
+
+mochibuff and [pi](https://github.com/earendil-works/pi-mono) can share a
+project. They already agree on `AGENTS.md`. Beyond that, mochibuff speaks
+pi's session format (`~/.pi/agent/sessions/--<cwd>--/*.jsonl`, JSONL v3 tree):
+
+```text
+/pi              status: agent dir, binary, shared files, session count (and π)
+/pi sessions     list pi sessions recorded for this directory
+/pi import [id]  continue a pi conversation inside mochibuff
+/pi export       write this session as a pi session file (pi --session <file>)
+/pi <prompt>     delegate one-shot to the pi binary, answer joins history
+mochibuff --from-pi "keep going"   start from the latest pi session here
+```
+
+Imports follow pi's active branch (the `id`/`parentId` tree), convert tool
+calls/results, and are read-only — mochibuff never edits pi's files except
+the new file an explicit `/pi export` creates. `PI_CODING_AGENT_DIR` is
+honoured. Why? Because two agents in one repo should hand work to each
+other instead of starting over. Also π.
 
 ## Slash commands
 
@@ -91,6 +113,7 @@ stdout is not a TTY, which keeps it usable in Termux, SSH, and pipes alike.
 | `/mcp` | list MCP servers and tools |
 | `/sessions` | list saved sessions |
 | `/todos` | show the todo list |
+| `/pi ...` | pi coexistence: status / sessions / import / export / delegate |
 | `/diff` | `git diff` of the workspace |
 | `/init` | write a `MOCHIBUFF.md` project guide |
 | `/exit` | quit |
@@ -144,6 +167,7 @@ src/config.js      config layering + project instructions
 src/session.js     session save / resume
 src/context.js     token estimate, trim, compaction
 src/commands.js    custom slash commands
+src/pi.js          pi coexistence (session import/export/delegate)
 src/diff.js        unified diff (LCS, hunks)
 src/ui.js          opencode-style ANSI UI
 ```
@@ -151,8 +175,8 @@ src/ui.js          opencode-style ANSI UI
 ## Tests
 
 ```bash
-npm test   # node --test, 19 tests: mock E2E, tools, diff, context,
-           # sessions, config, agents/commands, sub-agents, MCP, streaming
+npm test   # node --test, 25 tests: mock E2E, tools, diff, context,
+           # sessions, config, agents/commands, sub-agents, MCP, streaming, pi
 ```
 
 ## License
