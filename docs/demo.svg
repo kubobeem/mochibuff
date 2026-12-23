@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="656" height="508" viewBox="0 0 656 508" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">
+<rect width="100%" height="100%" rx="10" fill="#0d1117"/>
+<circle cx="20" cy="18" r="6" fill="#ff5f57"/><circle cx="40" cy="18" r="6" fill="#febc2e"/><circle cx="60" cy="18" r="6" fill="#28c840"/>
+<text x="328" y="22" fill="#8b949e" text-anchor="middle" font-size="12">mochibuff — mock run, real tools</text>
+<text x="16" y="44" fill="#7ee787">$ node bin/mochibuff.js --mock &quot;list files&quot;</text>
+<text x="16" y="63" fill="#8b949e">╭──────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="16" y="82" fill="#8b949e">│  mochibuff · tiny coding agent for any OpenAI-compatible API</text>
+<text x="16" y="101" fill="#8b949e">│  model: mock   cwd: ~/mochibuff</text>
+<text x="16" y="120" fill="#8b949e">╰──────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="16" y="139" fill="#8b949e">  /help commands · /model · /diff · /clear · /exit · mutating tools ask first</text>
+<text x="16" y="158" fill="#e6edf3"></text>
+<text x="16" y="177" fill="#e6edf3">┃ list files</text>
+<text x="16" y="196" fill="#79c0ff">⏺ list_files({})</text>
+<text x="16" y="215" fill="#e6edf3">  ⎿ .github/workflows/test.yml</text>
+<text x="16" y="234" fill="#e6edf3">Mock run OK. I listed the workspace via the list_files tool and got:</text>
+<text x="16" y="253" fill="#e6edf3">.github/workflows/test.yml</text>
+<text x="16" y="272" fill="#e6edf3">.gitignore</text>
+<text x="16" y="291" fill="#e6edf3">LICENSE</text>
+<text x="16" y="310" fill="#e6edf3">NOTICE</text>
+<text x="16" y="329" fill="#e6edf3">README.md</text>
+<text x="16" y="348" fill="#e6edf3">bin/mochibuff.js</text>
+<text x="16" y="367" fill="#e6edf3">examples/HEARTBEAT.md</text>
+<text x="16" y="386" fill="#e6edf3">examples/systemd/mochibuff.service</text>
+<text x="16" y="405" fill="#e6edf3">examples/termux/boot-mochibuff.sh</text>
+<text x="16" y="424" fill="#e6edf3">package.json</text>
+<text x="16" y="443" fill="#e6edf3">Set MOCHIBUFF_API_KEY + MOCHIBUFF_BASE_URL + MOCHIBUFF_MODEL for a real model.</text>
+<text x="16" y="462" fill="#8b949e">────────────────────────────────────────────────────────────────────────────────</text>
+<text x="16" y="481" fill="#8b949e"> mock · 1 tool steps · ctx ~2.1k/100k · ctrl+c to interrupt</text>
+</svg>
