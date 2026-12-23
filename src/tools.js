@@ -8,6 +8,7 @@ import { diffPreview } from './diff.js';
 import { remember, searchMemory } from './memory.js';
 import { loadSkills, saveSkill } from './skills.js';
 import { buryFile } from './weird.js';
+import { searchCode } from './perf.js';
 
 export { diffPreview };
 const execAsync = promisify(exec);
@@ -40,6 +41,8 @@ export const toolSchemas = [
   fn('memory_write', 'Save a durable fact to long-term memory (MEMORY.md)', { text: str }, ['text']),
   fn('skill_read', 'Load a saved skill procedure by name (see skill index in system prompt)', { name: str }, ['name']),
   fn('skill_save', 'Save a reusable procedure as a skill for future sessions', { name: str, description: str, body: str }, ['name', 'body']),
+  fn('search_code', 'BM25 relevance search over the repo (better than grep for "where is X handled")',
+    { query: str, k: { type: 'number' } }, ['query']),
   fn('delete_file', 'Delete a file. It is not unlinked: it rests in the graveyard and can be resurrected (mochibuff grave)',
     { path: str }, ['path']),
   fn('task', 'Delegate a self-contained subtask to a sub-agent. agent: explore|review|plan|general (or a custom agent name)',
@@ -47,7 +50,7 @@ export const toolSchemas = [
 ];
 
 export const MUTATING = new Set(['write_file', 'edit_file', 'bash', 'delete_file']);
-export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read', 'search_code']);
 
 const SKIP = new Set(['.git', 'node_modules', '.mochibuff']);
 export const safePath = (root, p) => {
@@ -189,6 +192,12 @@ export async function runTool(name, args, root, ctx = {}) {
       case 'skill_save': {
         const file = await saveSkill(args, ctx.env);
         return `skill saved: ${file}`;
+      }
+      case 'search_code': {
+        const hits = await searchCode(root, args.query, args.k || 5);
+        return hits.length
+          ? hits.map(h => `${h.path} (score ${h.score})\n  ${h.snippet}`).join('\n')
+          : '(no relevant files)';
       }
       case 'delete_file': {
         const entry = await buryFile(root, args.path, ctx.env);
