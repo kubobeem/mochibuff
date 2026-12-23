@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { diffPreview } from './diff.js';
+import { remember, searchMemory } from './memory.js';
+import { loadSkills, saveSkill } from './skills.js';
 
 export { diffPreview };
 const execAsync = promisify(exec);
@@ -31,12 +33,16 @@ export const toolSchemas = [
     ['todos']),
   fn('todo_read', 'Read the current todo list', {}),
   fn('web_fetch', 'Fetch a URL and return its text (HTML tags stripped)', { url: str }, ['url']),
+  fn('memory_search', 'Search long-term memory (MEMORY.md + daily notes)', { query: str }, ['query']),
+  fn('memory_write', 'Save a durable fact to long-term memory (MEMORY.md)', { text: str }, ['text']),
+  fn('skill_read', 'Load a saved skill procedure by name (see skill index in system prompt)', { name: str }, ['name']),
+  fn('skill_save', 'Save a reusable procedure as a skill for future sessions', { name: str, description: str, body: str }, ['name', 'body']),
   fn('task', 'Delegate a self-contained subtask to a sub-agent. agent: explore|review|plan|general (or a custom agent name)',
     { description: str, prompt: str, agent: str }, ['prompt']),
 ];
 
 export const MUTATING = new Set(['write_file', 'edit_file', 'bash']);
-export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read']);
 
 const SKIP = new Set(['.git', 'node_modules', '.mochibuff']);
 export const safePath = (root, p) => {
@@ -163,6 +169,21 @@ export async function runTool(name, args, root, ctx = {}) {
         const body = await res.text();
         const text = /html/i.test(res.headers.get('content-type') || '') ? stripHtml(body) : body;
         return text.slice(0, 20000);
+      }
+      case 'memory_search': {
+        const hits = await searchMemory(args.query, ctx.env);
+        return hits.length ? hits.map(h => `${h.file}: ${h.line}`).join('\n') : '(no memory hits)';
+      }
+      case 'memory_write':
+        return (await remember(args.text, ctx.env)) ? 'remembered' : 'already in memory';
+      case 'skill_read': {
+        const skills = await loadSkills(root, ctx.env);
+        const hit = skills.find(s => s.name === args.name);
+        return hit ? `# ${hit.name}\n${hit.description}\n\n${hit.body}` : `ERROR: no skill named ${args.name} (have: ${skills.map(s => s.name).join(', ') || 'none'})`;
+      }
+      case 'skill_save': {
+        const file = await saveSkill(args, ctx.env);
+        return `skill saved: ${file}`;
       }
       case 'task': {
         if (!ctx.runSubagent) return 'ERROR: sub-agents not available in this context';
