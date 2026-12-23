@@ -23,7 +23,7 @@ export async function saveQueue(tasks, env = process.env) {
   await fs.rename(file + '.tmp', file);
 }
 
-export async function enqueue(prompt, { source = 'cli', env = process.env, now = new Date() } = {}) {
+export async function enqueue(prompt, { source = 'cli', env = process.env, now = new Date(), meta = null } = {}) {
   const tasks = await loadQueue(env);
   const task = {
     id: Math.random().toString(36).slice(2, 8),
@@ -35,6 +35,7 @@ export async function enqueue(prompt, { source = 'cli', env = process.env, now =
     notBefore: null,
     result: null,
     error: null,
+    meta,
   };
   tasks.push(task);
   await saveQueue(tasks, env);
