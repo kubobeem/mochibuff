@@ -10,6 +10,10 @@ import { loadSkills, saveSkill } from './skills.js';
 import { buryFile } from './weird.js';
 import { searchCode } from './perf.js';
 import { safePath } from './safepath.js';
+import { webSearch, browserNavigate, browserText, browserEvaluate, browserScreenshot, describeImage } from './browser.js';
+import { runCommand } from './sandbox.js';
+import { hybridSearchMemory } from './hybrid.js';
+import { runPluginTool } from './plugins.js';
 
 export { safePath };
 
@@ -48,12 +52,18 @@ export const toolSchemas = [
     { query: str, k: { type: 'number' } }, ['query']),
   fn('delete_file', 'Delete a file. It is not unlinked: it rests in the graveyard and can be resurrected (mochibuff grave)',
     { path: str }, ['path']),
+  fn('web_search', 'Search the web (Brave API if configured, else DuckDuckGo)', { query: str, k: { type: 'number' } }, ['query']),
+  fn('browser_navigate', 'Navigate the attached Chrome (CDP) to a URL', { url: str }, ['url']),
+  fn('browser_text', 'Get visible text of the current browser page', {}),
+  fn('browser_evaluate', 'Evaluate a JS expression in the current browser page', { expression: str }, ['expression']),
+  fn('browser_screenshot', 'Screenshot the current browser page to a PNG in the workspace', {}),
+  fn('describe_image', 'Ask the vision model about an image file or URL', { source: str, question: str }, ['source']),
   fn('task', 'Delegate a self-contained subtask to a sub-agent. agent: explore|review|plan|general (or a custom agent name)',
     { description: str, prompt: str, agent: str }, ['prompt']),
 ];
 
-export const MUTATING = new Set(['write_file', 'edit_file', 'bash', 'delete_file']);
-export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read', 'search_code']);
+export const MUTATING = new Set(['write_file', 'edit_file', 'bash', 'delete_file', 'browser_navigate', 'browser_evaluate']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'web_search', 'browser_text', 'browser_screenshot', 'describe_image', 'memory_search', 'skill_read', 'search_code']);
 
 const SKIP = new Set(['.git', 'node_modules', '.mochibuff']);
 async function walk(root, dir, depth, out, cap = 2000) {
@@ -143,9 +153,7 @@ export async function runTool(name, args, root, ctx = {}) {
         return stdout || '(no matches)';
       }
       case 'bash': {
-        const { stdout, stderr } = await execAsync(args.command,
-          { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024, ...shellOpt });
-        return (stdout + stderr).slice(0, 20000) || '(no output)';
+        return await runCommand(args.command, { root, cfg: ctx.cfg || {}, env: ctx.env });
       }
       case 'todo_write': {
         const todos = (args.todos || []).map(t => ({
@@ -176,7 +184,8 @@ export async function runTool(name, args, root, ctx = {}) {
         return text.slice(0, 20000);
       }
       case 'memory_search': {
-        const hits = await searchMemory(args.query, ctx.env);
+        const hits = await hybridSearchMemory(args.query, ctx.cfg || {}, ctx.env)
+          .catch(() => searchMemory(args.query, ctx.env));
         return hits.length ? hits.map(h => `${h.file}: ${h.line}`).join('\n') : '(no memory hits)';
       }
       case 'memory_write':
@@ -200,12 +209,35 @@ export async function runTool(name, args, root, ctx = {}) {
         const entry = await buryFile(root, args.path, ctx.env);
         return `buried ${args.path} in the graveyard (id ${entry.id}). Resurrect: mochibuff grave resurrect ${entry.id}`;
       }
+      case 'web_search': {
+        const hits = await webSearch(args.query, ctx.cfg || {}, { k: args.k || 5, env: ctx.env });
+        return hits.length
+          ? hits.map(h => `${h.title}\n  ${h.url}\n  ${h.snippet}`).join('\n')
+          : '(no results)';
+      }
+      case 'browser_navigate': {
+        const r = await browserNavigate(ctx.cfg || {}, args.url);
+        return `navigated to ${r.url} — title: ${r.title || '(none)'}`;
+      }
+      case 'browser_text':
+        return await browserText(ctx.cfg || {}) || '(empty page)';
+      case 'browser_evaluate':
+        return await browserEvaluate(ctx.cfg || {}, args.expression);
+      case 'browser_screenshot': {
+        const file = await browserScreenshot(ctx.cfg || {}, root);
+        return `screenshot saved: ${file} (use describe_image to inspect it)`;
+      }
+      case 'describe_image': {
+        if (!ctx.client) return 'ERROR: no model client available for vision';
+        return await describeImage(ctx.client, args.source, args.question, root);
+      }
       case 'task': {
         if (!ctx.runSubagent) return 'ERROR: sub-agents not available in this context';
         return await ctx.runSubagent(args);
       }
       default:
         if (ctx.mcp && name.startsWith('mcp__')) return await ctx.mcp.callTool(name, args);
+        if (ctx.plugins && name.startsWith('plugin__')) return await runPluginTool(ctx.plugins, name, args, ctx);
         return 'ERROR: unknown tool ' + name;
     }
   } catch (e) {
