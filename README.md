@@ -10,6 +10,12 @@ A tiny, dependency-free, Claude Code-style terminal coding agent that works with
 
 ![mochibuff mock run](docs/demo.svg)
 
+### Running on Termux (Android)
+
+Real device, real model (agnes-2.5-flash) — no laptop involved.
+
+<img src="docs/termux.jpg" alt="mochibuff running in Termux on Android" width="320">
+
 Started 2026-12-23. Inspired by [Codebuff / Freebuff](https://github.com/CodebuffAI/freebuff) (Apache-2.0) and its multi-agent ideas; this is a clean-room reimplementation focused on the terminal UX, not a fork. No ads, no account, no hosted service — just a CLI.
 
 ## Why
