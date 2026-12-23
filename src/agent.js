@@ -145,8 +145,11 @@ export async function runAgent({
   allowedTools = null, system = SYSTEM,
   verify = 'syntax', // 'off' | 'syntax' | 'test' — self-check after edits
   toolCache = new ToolCache(),
+  cfg = {}, env = process.env, plugins = [],
+  pluginSchemas = [], pluginMutating = new Set(), denyTools = new Set(),
 }) {
-  const allSchemas = [...toolSchemas, ...(mcp ? mcp.toolSchemas() : [])];
+  const allSchemas = [...toolSchemas, ...(mcp ? mcp.toolSchemas() : []), ...pluginSchemas]
+    .filter(s => !denyTools.has(s.function.name));
   const schemas = allowedTools
     ? allSchemas.filter(s => allowedTools.includes(s.function.name))
     : allSchemas.filter(s => depth === 0 || s.function.name !== 'task');
@@ -160,6 +163,7 @@ export async function runAgent({
       client, root, prompt: subPrompt, confirm, maxSteps: 15, instructions,
       agents, mcp, usage, contextTokens, depth: depth + 1,
       allowedTools: def.tools, system: def.system, verify, toolCache,
+      cfg, env, plugins, pluginSchemas, pluginMutating, denyTools,
       log: e => log({ ...e, subagent: def.name }),
     });
     return sub.answer || '(sub-agent returned no answer)';
@@ -197,7 +201,7 @@ export async function runAgent({
       let args = {};
       try { args = JSON.parse(call.function.arguments || '{}'); } catch { /* keep {} */ }
       log({ type: 'tool', name, args });
-      if (MUTATING.has(name) || name.startsWith('mcp__')) {
+      if (MUTATING.has(name) || name.startsWith('mcp__') || pluginMutating.has(name)) {
         if (name === 'write_file' || name === 'edit_file') {
           let old = '';
           try { old = await fs.readFile(safePath(root, args.path), 'utf8'); } catch { /* new file */ }
@@ -217,11 +221,11 @@ export async function runAgent({
         usage.cacheHits++;
         log({ type: 'result', text: '(cached) ' + String(result).slice(0, 200) });
       } else {
-        result = await runTool(name, args, root, { log, mcp, runSubagent });
+        result = await runTool(name, args, root, { log, mcp, runSubagent, cfg, env, client, plugins });
         if (cacheable) toolCache.set(name, args, result);
         log({ type: 'result', text: String(result) });
       }
-      if (MUTATING.has(name)) toolCache.invalidate();
+      if (MUTATING.has(name) || pluginMutating.has(name)) toolCache.invalidate();
       // Self-verification: syntax-check edited files immediately and
       // hand failures back so the model fixes them in the next step.
       if (verify !== 'off' && (name === 'write_file' || name === 'edit_file') &&
