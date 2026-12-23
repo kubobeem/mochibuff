@@ -7,6 +7,7 @@ import path from 'node:path';
 import { diffPreview } from './diff.js';
 import { remember, searchMemory } from './memory.js';
 import { loadSkills, saveSkill } from './skills.js';
+import { buryFile } from './weird.js';
 
 export { diffPreview };
 const execAsync = promisify(exec);
@@ -39,11 +40,13 @@ export const toolSchemas = [
   fn('memory_write', 'Save a durable fact to long-term memory (MEMORY.md)', { text: str }, ['text']),
   fn('skill_read', 'Load a saved skill procedure by name (see skill index in system prompt)', { name: str }, ['name']),
   fn('skill_save', 'Save a reusable procedure as a skill for future sessions', { name: str, description: str, body: str }, ['name', 'body']),
+  fn('delete_file', 'Delete a file. It is not unlinked: it rests in the graveyard and can be resurrected (mochibuff grave)',
+    { path: str }, ['path']),
   fn('task', 'Delegate a self-contained subtask to a sub-agent. agent: explore|review|plan|general (or a custom agent name)',
     { description: str, prompt: str, agent: str }, ['prompt']),
 ];
 
-export const MUTATING = new Set(['write_file', 'edit_file', 'bash']);
+export const MUTATING = new Set(['write_file', 'edit_file', 'bash', 'delete_file']);
 export const READ_ONLY = new Set(['read_file', 'list_files', 'glob', 'grep', 'todo_read', 'web_fetch', 'memory_search', 'skill_read']);
 
 const SKIP = new Set(['.git', 'node_modules', '.mochibuff']);
@@ -186,6 +189,10 @@ export async function runTool(name, args, root, ctx = {}) {
       case 'skill_save': {
         const file = await saveSkill(args, ctx.env);
         return `skill saved: ${file}`;
+      }
+      case 'delete_file': {
+        const entry = await buryFile(root, args.path, ctx.env);
+        return `buried ${args.path} in the graveyard (id ${entry.id}). Resurrect: mochibuff grave resurrect ${entry.id}`;
       }
       case 'task': {
         if (!ctx.runSubagent) return 'ERROR: sub-agents not available in this context';
