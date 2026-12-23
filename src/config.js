@@ -21,6 +21,12 @@ export const DEFAULTS = {
   notifyWebhook: '',      // POST {text} here when a heartbeat needs attention
   dreamMs: 24 * 3600e3,   // daemon re-reads old sessions and writes a dream diary (0 = never)
   nagMs: 0,               // unsolicited refactor proposals interval (0 = only on demand)
+  repoMap: true,          // inject aider-style repo map into the system prompt
+  autoContext: true,      // BM25 relevant-file excerpts attached per prompt
+  verify: 'syntax',       // self-check after edits: 'off' | 'syntax' | 'test'
+  cacheTtlMs: 24 * 3600e3, // response cache TTL (0 disables)
+  models: {},             // routing: { cheap: '...', strong: '...' } same provider
+  routing: true,          // pick cheap/strong by task difficulty, fallback on error
 };
 
 export function configDir(env = process.env) {
@@ -43,6 +49,7 @@ export async function loadConfig({ root = process.cwd(), env = process.env } = {
   const cfg = { ...DEFAULTS, ...(user || {}), ...(project || {}) };
   cfg.mcpServers = { ...(user?.mcpServers || {}), ...(project?.mcpServers || {}) };
   cfg.prices = { ...(user?.prices || {}), ...(project?.prices || {}) };
+  cfg.models = { ...(user?.models || {}), ...(project?.models || {}) };
   cfg.gateway = { ...DEFAULTS.gateway, ...(user?.gateway || {}), ...(project?.gateway || {}) };
   if (env.MOCHIBUFF_BASE_URL) cfg.baseUrl = env.MOCHIBUFF_BASE_URL;
   if (env.MOCHIBUFF_MODEL) cfg.model = env.MOCHIBUFF_MODEL;
