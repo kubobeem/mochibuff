@@ -1,0 +1,22 @@
+# mochibuff gateway as a systemd user service (restart on crash/boot).
+#   mkdir -p ~/.config/systemd/user
+#   cp examples/systemd/mochibuff.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mochibuff
+#   loginctl enable-linger $USER   # keep running while logged out
+[Unit]
+Description=mochibuff gateway (resident coding agent)
+After=network-online.target
+
+[Service]
+# Adjust paths: where you cloned mochibuff, and the project it works in.
+WorkingDirectory=%h/project
+ExecStart=/usr/bin/node %h/mochibuff/bin/mochibuff.js daemon run
+Restart=on-failure
+RestartSec=5
+# Put MOCHIBUFF_API_KEY etc. in ~/.config/mochibuff/config.json instead
+# of here, so the key does not end up in the unit file.
+Environment=MOCHIBUFF_MODEL=gpt-4o-mini
+
+[Install]
+WantedBy=default.target
