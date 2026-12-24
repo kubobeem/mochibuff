@@ -207,3 +207,35 @@ test('streaming client accumulates SSE deltas and tool calls', async () => {
     assert.equal(data.usage.prompt_tokens, 10);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('client retries retryable capacity errors but not billing errors', async () => {
+  const { OpenAIClient } = await import('../src/agent.js');
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) {
+      return new Response(JSON.stringify({ error: { code: 'no_provider_available', retryable: true } }), { status: 429 });
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\ndata: [DONE]\n', { status: 200 });
+  };
+  try {
+    const client = new OpenAIClient({
+      baseUrl: 'http://x/v1', apiKey: 'k', model: 'm', apiRetries: 3, apiRetryDelayMs: 0,
+    });
+    const data = await client.chat([{ role: 'user', content: 'hi' }], { onDelta: () => {} });
+    assert.equal(calls, 2);
+    assert.equal(data.choices[0].message.content, 'OK');
+
+    calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { code: 'routed_model_billing_unsupported', retryable: false } }), { status: 403 });
+    };
+    await assert.rejects(
+      client.chat([{ role: 'user', content: 'hi' }], { onDelta: () => {} }),
+      /API 403/,
+    );
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});

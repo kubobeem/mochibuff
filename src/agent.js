@@ -30,12 +30,61 @@ export class MockClient {
   }
 }
 
+const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 export class OpenAIClient {
-  constructor({ baseUrl, apiKey, model, stream = true }) {
+  constructor({ baseUrl, apiKey, model, stream = true, apiRetries = 5, apiRetryDelayMs = 2000 }) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.apiKey = apiKey;
     this.model = model;
     this.stream = stream;
+    this.apiRetries = Math.max(0, Number(apiRetries) || 0);
+    this.apiRetryDelayMs = Math.max(0, Number(apiRetryDelayMs) || 0);
+  }
+
+  retryDelayMs(attempt, res = null) {
+    const retryAfter = res?.headers?.get?.('retry-after');
+    if (retryAfter) {
+      const seconds = Number(retryAfter);
+      const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+      if (ms > 0) return Math.min(ms, 60000);
+    }
+    return Math.min(this.apiRetryDelayMs * 2 ** attempt, 30000);
+  }
+
+  isRetryable(status, text) {
+    try {
+      const retryable = JSON.parse(text)?.error?.retryable;
+      if (typeof retryable === 'boolean') return retryable;
+    } catch { /* fall through to status */ }
+    return RETRYABLE_STATUS.has(status);
+  }
+
+  // Retry transient provider failures (notably capacity 429s) before any
+  // response body is consumed. Once streaming starts, never replay it:
+  // deltas/tool calls could otherwise be duplicated.
+  async request(body) {
+    for (let attempt = 0; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(this.baseUrl + '/chat/completions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (attempt >= this.apiRetries) throw err;
+        await sleep(this.retryDelayMs(attempt));
+        continue;
+      }
+      if (res.ok) return res;
+      const text = await res.text();
+      if (attempt >= this.apiRetries || !this.isRetryable(res.status, text)) {
+        throw new Error(`API ${res.status}: ${text.slice(0, 500)}`);
+      }
+      await sleep(this.retryDelayMs(attempt, res));
+    }
   }
 
   async chat(messages, { tools = toolSchemas, onDelta = null } = {}) {
@@ -43,24 +92,14 @@ export class OpenAIClient {
     if (tools?.length) body.tools = tools;
     else delete body.tool_choice;
     if (this.stream && onDelta) return this.chatStream(body, onDelta);
-    const res = await fetch(this.baseUrl + '/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(`API ${res.status}: ${(await res.text()).slice(0, 500)}`);
+    const res = await this.request(body);
     return res.json();
   }
 
   // SSE streaming: accumulate content deltas (forwarded to onDelta) and
   // tool-call fragments (by index) into a normal completion object.
   async chatStream(body, onDelta) {
-    const res = await fetch(this.baseUrl + '/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
-    });
-    if (!res.ok) throw new Error(`API ${res.status}: ${(await res.text()).slice(0, 500)}`);
+    const res = await this.request({ ...body, stream: true, stream_options: { include_usage: true } });
     const message = { role: 'assistant', content: '' };
     const calls = new Map();
     let usage = null;

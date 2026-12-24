@@ -12,6 +12,8 @@ export const DEFAULTS = {
   maxSteps: 25,
   contextTokens: 100000, // auto-compact threshold (estimated tokens)
   stream: true,
+  apiRetries: 5,         // retry transient API failures (429 capacity, 5xx, network)
+  apiRetryDelayMs: 2000, // first retry delay; doubles up to 30s, Retry-After wins
   mcpServers: {},        // { name: { command, args?, env? } }
   // Optional price table for /cost, USD per 1M tokens: { model: [in, out] }
   prices: {},
@@ -65,6 +67,8 @@ export async function loadConfig({ root = process.cwd(), env = process.env } = {
   cfg.routes = project?.routes || user?.routes || [];
   if (env.MOCHIBUFF_BASE_URL) cfg.baseUrl = env.MOCHIBUFF_BASE_URL;
   if (env.MOCHIBUFF_MODEL) cfg.model = env.MOCHIBUFF_MODEL;
+  if (env.MOCHIBUFF_API_RETRIES) cfg.apiRetries = Number(env.MOCHIBUFF_API_RETRIES);
+  if (env.MOCHIBUFF_API_RETRY_DELAY_MS) cfg.apiRetryDelayMs = Number(env.MOCHIBUFF_API_RETRY_DELAY_MS);
   cfg.apiKey = env.MOCHIBUFF_API_KEY || env.OPENAI_API_KEY || cfg.apiKey || '';
   cfg.sources = {
     user: user ? path.join(configDir(env), 'config.json') : null,

@@ -436,6 +436,8 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
   "maxSteps": 25,
   "contextTokens": 100000,
   "stream": true,
+  "apiRetries": 5,
+  "apiRetryDelayMs": 2000,
   "prices": { "gpt-4o-mini": [0.15, 0.6] },
   "gateway": { "host": "127.0.0.1", "port": 18790, "token": "", "autoApprove": false },
   "heartbeatMs": 1800000,
@@ -464,6 +466,8 @@ Layered, later wins: defaults → `~/.config/mochibuff/config.json` →
 | `MOCHIBUFF_API_KEY` (or `OPENAI_API_KEY`) | — required unless `--mock` |
 | `MOCHIBUFF_BASE_URL` | `https://api.openai.com/v1` |
 | `MOCHIBUFF_MODEL` | `gpt-4o-mini` |
+| `MOCHIBUFF_API_RETRIES` | `5` |
+| `MOCHIBUFF_API_RETRY_DELAY_MS` | `2000` |
 | `MOCHIBUFF_HOME` | `~/.config/mochibuff` |
 
 ## Layout
